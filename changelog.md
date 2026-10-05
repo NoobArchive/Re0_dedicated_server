@@ -10,6 +10,14 @@
 
 ## 2026-10-05
 
+### Field：节奏判定通道（C2F #8 → F2C #7）
+- **更正**：`C2F #8` **不是心跳**，而是 `CPlayerClient::NotifyRhythm` 的**节奏判定上报**：`[u8 8][u8 valuation 0..3]`。
+- 反方向 `#7 CF2C_NotifySetRhythmValue`（`[7][id|flags][u8 x][u8 y]`，handler 调 `player->vtable+116`）是把某玩家的节奏值中继给其他人。
+- 已接：收到 `C2F #8` → 广播 `F2C #7` 给其他人（`responses.build_notify_set_rhythm_value`）。
+- combo 加分在 `CPlayer::NotifyRhythm` 是客户端本地算的（`GetSimple32Property(5)` / `GetRatioByCount` / `+18`）。
+- 玩法澄清（供实现参考）：轨迹线**随节奏判定伸缩**（类《节奏地牢》音游判定）；**paper.io 式圈地**——
+  轨迹自交时闭环部分消失、与队友轨迹相交若能连同己方领地闭环则成领地。
+
 ### Field：服务端权威移动（C2F #2 语义对齐）— `dbac0d4`
 - **C2F #2 结构确认**：`[u8 2][u16 posX][u16 posY][u16 targetX][u16 targetY][u16 this+56][u32 this+64]`，
   坐标是 **logic 像素**（例：`968,1608`=格(60,100)，`1912,1608`=格(119,100)）——前一对是当前位置，后一对是移动目标。
@@ -51,10 +59,13 @@
 
 ## TODO
 
-- [ ] **本机"逐格跳动"机制**：`CPlayerClient::OnSetPosition` 服务器模式下对 director 是本地权威，
-  不吃 `F2C #4`。需要找机制让本机也按服务端步进（或接受"本机平滑、别人看到逐格"）。
+- [ ] **轨迹线节奏伸缩**：轨迹线随节奏判定（valuation 0..3）伸缩（类《节奏地牢》音游判定）。
+  `#8→#7` 中继已接；服务端是否需用节奏值改变轨迹线/速度待定（`CPlayerClient::RhythmSpeed`/`SpeedUp`）。
+- [ ] **paper.io 式圈地消除**：轨迹自交 → 闭环部分消失；与队友轨迹相交 → 若能连同己方领地闭环则成领地。
+  客户端 `CPlayerClient::OnSetPosition`（服务器分支）会逐格走线 + 查 manor 归属；需确认由客户端还是服务端实现。
+- [ ] **本机"逐格/节奏"与 director 权威**：director 不吃 `F2C #4`；本机移动/轨迹是本地权威。
 - [ ] **领地同步通道**：服务端已维护领地网格，但"客户端如何收到领地格子变化"尚未解出
-  （候选：`AnswerJoinRoom` 同款数据 / `#17`）。这是让"自碰消除"在**画面**上出现的关键。
+  （候选：`AnswerJoinRoom` 同款数据 / `#17`）。这是让"自交消除/圈地"在**画面**上出现的关键。
 - [ ] **掉落拾取**：`CItemClient::OnCircle` 服务器模式直接 return；需服务端跟踪掉落物对象ID+坐标，
   收到 `C2F #2` 判邻近 → 发 `#3 NotifyPlayerDestroy(id, killer=0)` 移除 + 给奖励。
 - [ ] **死亡掉落 + 重生**：`/suicide` 无掉落、不能重生（需 `/ForceCloseField`）。

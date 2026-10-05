@@ -22,7 +22,7 @@ from .kcp import Kcp
 from .responses import (build_answer_join_room_succeed, build_notify_player_create,
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
-                        build_item_entry,
+                        build_notify_set_rhythm_value, build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
@@ -176,6 +176,7 @@ C2F_QUERY_JOIN_ROOM = 0
 C2F_NATIVE_MOVE_TO = 2      # CPlayerClient::SendMoveToMsg（15 字节）
 C2F_EXIT_ROOM = 5
 C2F_SEND_SCRIPTED_CMD = 7
+C2F_RHYTHM = 8              # CPlayerClient::NotifyRhythm（[8][valuation 0..3]）
 C2F_CHECK_CONNECT = 9
 # F2C
 F2C_CHECK_CONNECT_REPLY = 18
@@ -396,6 +397,10 @@ class FieldSession:
                 self.last_px = (cx, cy)
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
+        elif msg_id == C2F_RHYTHM:
+            val = body[0] if body else 0
+            # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
+            self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 

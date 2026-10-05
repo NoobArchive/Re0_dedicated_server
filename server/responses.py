@@ -591,6 +591,15 @@ def build_notify_sys_score(entries, director_id: int = 0) -> bytes:
     return bytes(b)
 
 
+def build_notify_set_rhythm_value(object_id: int, value: int) -> bytes:
+    """
+    CF2C_NotifySetRhythmValue（Field 原生 #7，共 4 字节）：
+      +0 u8 msgID=7, +1 u8 (id & 0x3F) | (flags<<6), +2 u8 x, +3 u8 y。
+    handler 调 `player->vtable+116(flags, &(x,y))`。用于把某玩家的节奏值中继给别人。
+    """
+    return bytes([7, object_id & 0x3F, value & 0xFF, 0])
+
+
 def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> bytes:
     """
     `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, float x, float y`。
