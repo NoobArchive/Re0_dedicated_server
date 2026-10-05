@@ -116,22 +116,33 @@ def territory_score(manor_index: int) -> int:
 
 
 def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
-    """把 trail 当墙，从边界 flood fill，未到达的空格 + trail 归本队。返回新增格数。"""
+    """把 trail 当墙，从边界 flood fill；未到达的格子（空 or **敌方**）全部转为己方 —— 即占领。
+
+    墙 = 轨迹 + **自己的**领地（敌人的领地可穿越、可被占领）。
+    返回 (新增格数, 新增格子列表)。
+    """
     from collections import deque
     W, H = MANOR_W, MANOR_H
     trail = set(trail_cells)
+
+    def is_wall(i: int) -> bool:
+        if i in trail:
+            return True
+        v = TERRITORY[i]
+        return v != 0xFF and (v >> 4) == manor_index
+
     seen = bytearray(W * H)
     dq = deque()
     for x in range(W):
         for y in (0, H - 1):
             i = y * W + x
-            if TERRITORY[i] == 0xFF and not seen[i]:
+            if not seen[i] and not is_wall(i):
                 seen[i] = 1
                 dq.append(i)
     for y in range(H):
         for x in (0, W - 1):
             i = y * W + x
-            if TERRITORY[i] == 0xFF and not seen[i]:
+            if not seen[i] and not is_wall(i):
                 seen[i] = 1
                 dq.append(i)
     while dq:
@@ -140,19 +151,20 @@ def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
         for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
             if 0 <= nx < W and 0 <= ny < H:
                 j = ny * W + nx
-                if not seen[j] and TERRITORY[j] == 0xFF and j not in trail:
+                if not seen[j] and not is_wall(j):
                     seen[j] = 1
                     dq.append(j)
     mark = ((manor_index & 0x0F) << 4) | (color & 0x0F)
     added = 0
     changed: list[tuple[int, int]] = []
     for i in range(W * H):
-        if TERRITORY[i] == 0xFF and not seen[i]:
-            TERRITORY[i] = mark
-            changed.append((i % W, i // W))
-            added += 1
+        if not is_wall(i) and not seen[i]:      # 被闭环围住（空 or 敌）→ 占领
+            if TERRITORY[i] != mark:
+                TERRITORY[i] = mark
+                changed.append((i % W, i // W))
+                added += 1
     for i in trail:
-        if TERRITORY[i] == 0xFF:
+        if TERRITORY[i] != mark:
             TERRITORY[i] = mark
             changed.append((i % W, i // W))
             added += 1
