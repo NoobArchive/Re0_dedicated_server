@@ -34,6 +34,10 @@ SEND_OBSERVED = False
 # 因此服务端**不再下发 #17 填充**（否则双重填充）；服务端仍跟踪轨迹用于分数/击杀。
 SEND_MANOR_FILL = False
 
+# 方案 B：领地由客户端本地计算。服务端只**镜像 C2F #4 上报**（`[4][x][y][valuation]`），
+# 不再自算填充/闭环（否则与客户端打架）。
+CLIENT_AUTHORITATIVE = True
+
 log = logging.getLogger("field")
 
 # 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
@@ -231,6 +235,7 @@ class FieldSession:
         self.trail: list[tuple[int, int]] = []
         self.trail_set: set[int] = set()
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
+        self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
         self.last_seen_ms = 0
         SESSIONS[conv] = self
 
@@ -261,7 +266,7 @@ class FieldSession:
 
         # 1) 自己领地：从外部回来 → 闭环
         if v != 0xFF and (v >> 4) == self.manor_index:
-            if self.trail:
+            if self.trail and not CLIENT_AUTHORITATIVE:
                 n, cells = _fill_enclosed(self.trail_set, self.manor_index, self.color)
                 self.trail.clear()
                 self.trail_set.clear()
@@ -269,6 +274,8 @@ class FieldSession:
                     log.info("conv=%08x FILL +%d cells, score=%d", self.conv, n,
                              territory_score(self.manor_index))
                     return ("fill", cells)
+            self.trail.clear()
+            self.trail_set.clear()
             return None
 
         # 2) 敌方领地：撞墙
@@ -289,15 +296,20 @@ class FieldSession:
         if i in self.trail_set:
             idx = self.trail.index(cell)
             if idx < len(self.trail) - 4:
-                loop = {c[1] * MANOR_W + c[0] for c in self.trail[idx:]}
-                n, cells = _fill_enclosed(loop, self.manor_index, self.color)
-                for c in self.trail[idx + 1:]:
-                    self.trail_set.discard(c[1] * MANOR_W + c[0])
-                del self.trail[idx + 1:]
-                if n:
-                    log.info("conv=%08x FILL(cross) +%d cells, score=%d", self.conv, n,
-                             territory_score(self.manor_index))
-                    return ("fill", cells)
+                if not CLIENT_AUTHORITATIVE:
+                    loop = {c[1] * MANOR_W + c[0] for c in self.trail[idx:]}
+                    n, cells = _fill_enclosed(loop, self.manor_index, self.color)
+                    for c in self.trail[idx + 1:]:
+                        self.trail_set.discard(c[1] * MANOR_W + c[0])
+                    del self.trail[idx + 1:]
+                    if n:
+                        log.info("conv=%08x FILL(cross) +%d cells, score=%d", self.conv, n,
+                                 territory_score(self.manor_index))
+                        return ("fill", cells)
+                else:
+                    for c in self.trail[idx + 1:]:
+                        self.trail_set.discard(c[1] * MANOR_W + c[0])
+                    del self.trail[idx + 1:]
             return None
         # 3c) 正常前进 → 加尾
         self.trail.append(cell)
@@ -569,12 +581,16 @@ class FieldSession:
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         elif msg_id == C2F_MANOR_UNIT:
-            # C2F #4 = 客户端上报"已画的新地块"（CManorUnit 的 valuation）
+            # C2F #4 = 客户端上报"已画的新地块"（CManorUnit 的 valuation）`[4][u8 x][u8 y][u8 val]`
+            # 方案 B：服务端领地**镜像**客户端上报，保证分数/击杀判定与客户端一致。
             if len(payload) >= 4:
                 mx, my, val = payload[1], payload[2], payload[3]
-                log.info("C2F #4 ManorUnit x=%d y=%d val=%d", mx, my, val)
+                if 0 <= mx < MANOR_W and 0 <= my < MANOR_H:
+                    TERRITORY[my * MANOR_W + mx] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
+                    self.check_ai_kills([(mx, my)])
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
+            self.rhythm = val
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         else:
