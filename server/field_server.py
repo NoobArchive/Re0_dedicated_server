@@ -367,14 +367,13 @@ class FieldSession:
                 continue
             AI_DEAD.add(idx)
             ai_oid = idx + 1                      # 占位 AI 的 objectID：2/3
-            # #3 [u8 id][u8 killer]：killer!=0 → KilledByPlayer + CPlayer::Die（真正死亡）
-            destroy = bytes([3, ai_oid & 0xFF, self.object_id & 0xFF])
-            # #15 [u16 killerID] → scene vtable+256（击杀提示/音效）
+            # ⚠️ 方案 B（客户端本地圈地）下，客户端**已经本地击杀了该 AI**；
+            #    再发 #3（killer != 0 → KilledByPlayer + CPlayer::Die）会造成"二次死亡"→ 客户端崩溃(SIGSEGV)。
+            #    故**只发 #15 击杀提示/音效**，不发 #3。
             kill = build_notify_player_kill(self.object_id)
-            for m in (destroy, kill):
-                self.send_field(m)
-                self.broadcast(m, exclude_self=True)
-            log.info("conv=%08x AI kill: teamIndex=%d objectID=%d by %d",
+            self.send_field(kill)
+            self.broadcast(kill, exclude_self=True)
+            log.info("conv=%08x AI out: teamIndex=%d objectID=%d by %d",
                      self.conv, idx, ai_oid, self.object_id)
         # 团灭全场 → 结束对局（让 World 下发 #27 结算，客户端 RoomOver）
         if len(AI_DEAD) >= 2 and not self.finished:
@@ -585,6 +584,8 @@ class FieldSession:
             self.object_id = 1
             self.manor_index = 0
             self.color = TEAM_COLORS[0]
+            self.finished = False          # 重进需重置（同一 conv 的会话会复用）
+            self.join_ms = now_ms()
             self.joined = True
             territory_reset()
             self.broadcast_score()
