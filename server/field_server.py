@@ -383,10 +383,21 @@ class FieldSession:
         self.finished = True
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
         scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
-        labels = ["Painter", "TeamAI_1", "TeamAI_2"]
+        # 用 World 落盘的 SPlayerContex 取真实 名字/头像/皮肤（结算页显示用）
+        ctx = load_field_contex(self.account)
+        my_name, my_head, my_equip = "Painter", 0, 1
+        if len(ctx) >= SPC_SIZE:
+            nm = ctx[195:195 + 22].split(b"\x00", 1)[0].decode("utf-8", "replace")
+            if nm:
+                my_name = nm
+            my_head = int.from_bytes(ctx[12:14], "little", signed=True)
+            my_equip = int.from_bytes(ctx[14:16], "little", signed=True)
+        labels = [my_name, "TeamAI_1", "TeamAI_2"]
         teams = [[{"account_id": (self.account if i == 0 else 0),
                    "name": labels[i] if i < len(labels) else f"AI{i}",
-                   "object_id": i + 1, "equip_id": 1, "head_icon_id": 0,
+                   "object_id": i + 1,
+                   "equip_id": (my_equip if i == 0 else 1),
+                   "head_icon_id": (my_head if i == 0 else 0),
                    "ladder_star": 0, "all_score": scores[i]}]
                  for i in range(len(TEAM_SPAWNS))]
         data = {"settlementType": settlement_type, "teamRank": 0, "playerRank": 0,
