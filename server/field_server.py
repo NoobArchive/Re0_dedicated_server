@@ -22,7 +22,8 @@ from .kcp import Kcp
 from .responses import (build_answer_join_room_succeed, build_notify_player_create,
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
-                        build_notify_set_rhythm_value, build_item_entry,
+                        build_notify_set_rhythm_value, build_notify_manor_create,
+                        build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
@@ -33,6 +34,7 @@ log = logging.getLogger("field")
 # 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
 MANOR_W = 120
 MANOR_H = 120
+MANOR_FILL_MAX = 512      # 单次闭环最多下发的 #17 格数（防刷屏）
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -143,15 +145,18 @@ def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
                     dq.append(j)
     mark = ((manor_index & 0x0F) << 4) | (color & 0x0F)
     added = 0
+    changed: list[tuple[int, int]] = []
     for i in range(W * H):
         if TERRITORY[i] == 0xFF and not seen[i]:
             TERRITORY[i] = mark
+            changed.append((i % W, i // W))
             added += 1
     for i in trail:
         if TERRITORY[i] == 0xFF:
             TERRITORY[i] = mark
+            changed.append((i % W, i // W))
             added += 1
-    return added
+    return added, changed
 
 # World 落盘的玩家 SPlayerContex（saves/<accountID>.ctx）
 SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
@@ -202,6 +207,7 @@ class FieldSession:
         self.account = 0
         self.last_px = (80, 80)
         self.manor_index = 0
+        self.manor_id = 1          # grid 索引 0 ↔ AnswerJoinRoom 第 0 个 entry 的 manorID=1
         self.color = TEAM_COLORS[0]
         self.trail: list[tuple[int, int]] = []
         self.trail_set: set[int] = set()
@@ -230,16 +236,31 @@ class FieldSession:
                 self.trail_set.add(i)
             return None
         if (v >> 4) == self.manor_index:
-            n = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+            n, cells = _fill_enclosed(self.trail_set, self.manor_index, self.color)
             self.trail.clear()
             self.trail_set.clear()
             if n:
                 log.info("conv=%08x FILL +%d cells, score=%d", self.conv, n,
                          territory_score(self.manor_index))
-            return ("fill", n)
+            return ("fill", cells)
         self.trail.clear()
         self.trail_set.clear()
         return ("hit", 0)
+
+    def send_manor_fill(self, cells):
+        """把服务端算出的新增领地格子用 F2C #17 逐格下发（本机 + 其他人）。
+
+        客户端 `#17` → `CGameScene::AddManor(id,pos,size,_,color)` → `CManor::Init`，
+        `size=16` 正好填 1 格。manorID 复用已有 manor，即扩展同一块领地。
+        """
+        if not cells:
+            return
+        cells = cells[:MANOR_FILL_MAX]
+        for (cx, cy) in cells:
+            self.send_field(build_notify_manor_create(self.manor_id, (cx, cy), self.color))
+        for (cx, cy) in cells:
+            self.broadcast(build_notify_manor_create(self.manor_id, (cx, cy), self.color),
+                           exclude_self=True)
 
     def broadcast_score(self):
         entries = [(s.object_id, territory_score(s.manor_index))
@@ -387,7 +408,11 @@ class FieldSession:
                 while (cx, cy) != (tcx, tcy) and steps < 64:
                     nx = cx + (1 if tcx > cx else (-1 if tcx < cx else 0))
                     ny = cy + (1 if tcy > cy else (-1 if tcy < cy else 0))
-                    self.advance((nx, ny))
+                    res = self.advance((nx, ny))
+                    if res and res[0] == "fill":
+                        # 服务端算出的新增领地 → 逐格 #17 下发（本机绘制 + 其他人同步）
+                        self.send_manor_fill(res[1])
+                        self.broadcast_score()
                     # 广播给其他人（不含自己：director 不吃 F2C #4，发给自己会瞬移）
                     self.broadcast(build_notify_player_move_to(self.object_id,
                                                                from_px=(cx, cy),

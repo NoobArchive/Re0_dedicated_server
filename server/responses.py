@@ -646,6 +646,33 @@ def build_notify_create_golds(objects) -> bytes:
     return bytes(b)
 
 
+def build_notify_manor_create(manor_id: int, cell, color: int, size_blocks: int = 1) -> bytes:
+    """
+    CF2C_NotifyManorCreate（Field 原生 #17，**每格一条 18 字节**）：
+      +0  u8 msgID=17
+      +1  u32 manorID
+      +5  i16 x（像素，内部 `&0xFFF0` 对齐到 16）
+      +7  i16 y（像素）
+      +9  u32 sizePixels（= size_blocks*16）
+      +13 u32 保留（原版未用）
+      +17 u8 color
+    handler → `CGameScene::AddManor(id, packed(x,y), size, _, color)`；`size!=0` 时
+    → `CManor::Init(pos, size, color)`：以 (x,y) 像素为中心填 `size/16` 格见方。
+    **`size=16`（size_blocks=1）时正好 1 格**，故逐格发即可精确填充任意形状；
+    manorID 已存在则复用（扩展同一块领地）。`cell=(x_block, y_block)`。
+    """
+    b = bytearray([17])
+    b += (int(manor_id) & 0xFFFFFFFF).to_bytes(4, "little")
+    b += (int(cell[0]) * 16).to_bytes(2, "little", signed=True)
+    b += (int(cell[1]) * 16).to_bytes(2, "little", signed=True)
+    b += (int(size_blocks) * 16).to_bytes(4, "little")
+    # +13 是 Init 的"unit value"（客户端把它当颜色传给 AddManorUnit），必须同时填 color；
+    # 若只在 +17 填、+13 留 0，填充出来的格子会是 0 号色。
+    b += (int(color) & 0xFFFFFFFF).to_bytes(4, "little")
+    b += bytes([int(color) & 0xFF])
+    return bytes(b)
+
+
 def build_notify_player_move_to(object_id: int, from_px=(0, 0), to_px=(0, 0),
                                 speed: int = 0) -> bytes:
     """
