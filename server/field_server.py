@@ -253,7 +253,7 @@ class FieldSession:
         for sess in list(SESSIONS.values()):
             if exclude_self and sess is self:
                 continue
-            if sess.joined:
+            if sess.joined and not sess.finished:
                 sess.kcp.send_now(framed, now_ms())
 
     def advance(self, cell):
@@ -472,6 +472,8 @@ class FieldSession:
 
     def send_field(self, payload: bytes):
         """payload = [1字节 field msgID][body]，包一层 BE16 长度后交给 KCP。"""
+        if self.finished:          # 结算后不再发送，避免客户端拆线时收到数据导致 use-after-free
+            return
         framed = struct.pack(">H", len(payload)) + payload
         self.kcp.send_now(framed, now_ms())
 
