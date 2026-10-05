@@ -400,12 +400,15 @@ class FieldSession:
                    "head_icon_id": (my_head if i == 0 else 0),
                    "ladder_star": 0, "all_score": scores[i]}]
                  for i in range(len(TEAM_SPAWNS))]
-        # 名次：按分数降序；己方出局时强制非第一名（否则客户端首屏会显示"完胜"）
+        # 名次：把 teams 按分数降序重排（客户端首屏"完胜/失败"由列表顺序+teamRank 决定）；
+        # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
         order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+        if self_out:
+            order.remove(0)
+            order.append(0)          # 己方出局 → 挪到最后，客户端才显示失败类标题
         my_rank = order.index(0)
-        if self_out and my_rank == 0:
-            my_rank = len(scores) - 1
-        data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": my_rank,
+        teams = [teams[i] for i in order]
+        data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
                 "allScore": scores[0], "areaScore": scores[0],
                 "killCount": len(AI_DEAD), "teams": teams}
