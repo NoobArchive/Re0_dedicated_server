@@ -276,7 +276,7 @@ class FieldSession:
         if v != 0xFF and (v >> 4) == self.manor_index:
             if self.trail and not CLIENT_AUTHORITATIVE:
                 n, cells, cand = _fill_enclosed(self.trail_set, self.manor_index, self.color)
-                self.check_ai_kills(cand)          # 击杀判定用未截断候选集
+                self.check_ai_kills(cells)         # 只用**实际生效**的填充格（避免"边界圈场"误杀 AI）
                 self.trail.clear()
                 self.trail_set.clear()
                 if n:
@@ -308,7 +308,7 @@ class FieldSession:
                 if not CLIENT_AUTHORITATIVE:
                     loop = {c[1] * MANOR_W + c[0] for c in self.trail[idx:]}
                     n, cells, cand = _fill_enclosed(loop, self.manor_index, self.color)
-                    self.check_ai_kills(cand)
+                    self.check_ai_kills(cells)
                     for c in self.trail[idx + 1:]:
                         self.trail_set.discard(c[1] * MANOR_W + c[0])
                     del self.trail[idx + 1:]
