@@ -178,14 +178,14 @@ def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
             candidates.append(i)
     # 保护：沿地图边界走会堵住边界 flood 的种子 → 会被算成"圈掉全场"。
     # 单次闭环超过阈值就放弃，避免爆分/误杀（画面由客户端负责，服务端只用于分数）。
+    cells_all = [(i % W, i // W) for i in candidates]   # 未截断（用于击杀/出局判定）
     if len(candidates) > FILL_CAP:
-        log.info("conv FILL skipped: %d cells > cap %d (likely boundary-hug)", len(candidates), FILL_CAP)
-        return 0, []
-    changed: list[tuple[int, int]] = []
+        # 只跳过对 TERRITORY(分数) 的写入；击杀判定仍用 cells_all（见 advance）
+        log.info("conv FILL score-skip: %d cells > cap %d (likely boundary-hug)", len(candidates), FILL_CAP)
+        return 0, [], cells_all
     for i in candidates:
         TERRITORY[i] = mark
-        changed.append((i % W, i // W))
-    return len(candidates), changed
+    return len(candidates), cells_all, cells_all
 
 # World 落盘的玩家 SPlayerContex（saves/<accountID>.ctx）
 SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
@@ -275,7 +275,8 @@ class FieldSession:
         # 1) 自己领地：从外部回来 → 闭环
         if v != 0xFF and (v >> 4) == self.manor_index:
             if self.trail and not CLIENT_AUTHORITATIVE:
-                n, cells = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+                n, cells, cand = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+                self.check_ai_kills(cand)          # 击杀判定用未截断候选集
                 self.trail.clear()
                 self.trail_set.clear()
                 if n:
@@ -306,7 +307,8 @@ class FieldSession:
             if idx < len(self.trail) - 4:
                 if not CLIENT_AUTHORITATIVE:
                     loop = {c[1] * MANOR_W + c[0] for c in self.trail[idx:]}
-                    n, cells = _fill_enclosed(loop, self.manor_index, self.color)
+                    n, cells, cand = _fill_enclosed(loop, self.manor_index, self.color)
+                    self.check_ai_kills(cand)
                     for c in self.trail[idx + 1:]:
                         self.trail_set.discard(c[1] * MANOR_W + c[0])
                     del self.trail[idx + 1:]
