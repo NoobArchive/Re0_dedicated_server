@@ -174,6 +174,7 @@ SESSIONS: dict[int, "FieldSession"] = {}
 # C2F（1 字节 ID）
 C2F_QUERY_JOIN_ROOM = 0
 C2F_NATIVE_MOVE_TO = 2      # CPlayerClient::SendMoveToMsg（15 字节）
+C2F_MANOR_UNIT = 4          # CPlayerClient::UpdateNodeValuation（[4][u8 x][u8 y][u8 valuation]）
 C2F_EXIT_ROOM = 5
 C2F_SEND_SCRIPTED_CMD = 7
 C2F_RHYTHM = 8              # CPlayerClient::NotifyRhythm（[8][valuation 0..3]）
@@ -397,6 +398,11 @@ class FieldSession:
                 self.last_px = (cx, cy)
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
+        elif msg_id == C2F_MANOR_UNIT:
+            # C2F #4 = 客户端上报"已画的新地块"（CManorUnit 的 valuation）
+            if len(payload) >= 4:
+                mx, my, val = payload[1], payload[2], payload[3]
+                log.info("C2F #4 ManorUnit x=%d y=%d val=%d", mx, my, val)
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
