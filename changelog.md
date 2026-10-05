@@ -10,6 +10,16 @@
 
 ## 2026-10-05
 
+### Field：结算闭环 + 重进修复（方案B）
+- **结算链路**：Field 写 `field_result_<账号>.json` → World 全局单轮询（`ACCOUNT_WRITERS`）→ 下发 **W2C #27 `CNotifyBalanceFinished`**
+  （字段按 `PrtShellWorld2Client.lua:OnUnpack` 还原）→ 客户端 `RoomOver` + 关 Field 连接 + 弹结算。
+- **`#1` 的 `+10`(u32) = 场景 `GetTimeRemain()`**（对局倒计时长度，现设 300000）；不再显示 00:00。
+- **`teamRank`/`playerRank` 是索引**（客户端内部各自 +1 后查 `m_tblSettlementTeam[team][player]`）；
+  必须把 `teams` 按分数排序，否则 `CWndSettlemet.lua:152 selfInfo=nil` → **结算界面初始化失败 → 空场/卡住**。
+- **死亡上报（方案B）**：客户端 `OnDie` 发 `C2F #7`：本机死→`"@SELFOUT"`（己方出局）；敌人死→`"@ENEMYOUT <objectID>"`；两个都发→完胜。
+- **修**：结算后"停止发送"曾把**重进的 `#18 CheckConnectReply` 也跳过** → 客户端永远进不去；改为**收到 `#9` 时解除封印**（`finished=False`）。
+- **修**：AI 出局**不发 `#3`**（`KilledByPlayer+Die` 二次死亡 → 客户端崩溃）、**不发 `#15`**（击杀提示 → 客户端"卡住/189"）。
+
 ### 决策：领地改走「方案 B（改客户端一处）」
 - **背景/结论**：服务端复刻圈地逻辑的 RE 成本过高且屡次打不中根因。真正在地图上"画线/画领地"的是**客户端本地**的
   `CPlayerClient::UpdateNodeValuation`（`SetValuation`），不是服务端的 `#17`；因此"长条领地/提前闭合/回走不收线"改服务端几何收效甚微。
