@@ -244,6 +244,8 @@ async def field_result_poller():
                     run_time=data.get("runTime", 0),
                     all_score=data.get("allScore", 0),
                     area_score=data.get("areaScore", 0),
+                    combo_score=data.get("comboScore", 0),
+                    kill_score=data.get("killScore", 0),
                     kill_count=data.get("killCount", 0),
                     teams=data.get("teams", []),
                 ))

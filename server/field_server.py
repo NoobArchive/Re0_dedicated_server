@@ -243,6 +243,7 @@ class FieldSession:
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
         self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
+        self.client_stru = {}           # 客户端上报的对局分项 {all,area,combo,kill,kill_count}
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -406,10 +407,15 @@ class FieldSession:
             order.append(0)          # 己方出局 → 挪到最后，客户端才显示失败类标题
         my_rank = order.index(0)
         teams = [teams[i] for i in order]
+        stru = getattr(self, "client_stru", None) or {}
         data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
-                "allScore": scores[0], "areaScore": scores[0],
-                "killCount": len(AI_DEAD), "teams": teams}
+                "allScore": stru.get("all", scores[0]),
+                "areaScore": stru.get("area", scores[0]),
+                "comboScore": stru.get("combo", 0),
+                "killScore": stru.get("kill", 0),
+                "killCount": stru.get("kill_count", len(AI_DEAD)),
+                "teams": teams}
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
         log.info("conv=%08x MATCH FINISHED type=%d score=%d -> field_result_%d.json",
@@ -677,13 +683,13 @@ class FieldSession:
                     if {2, 3} <= AI_DEAD and not self.finished:
                         self._finish_match(2)
             elif b"@SCORE" in payload:
-                # 客户端上报 "@SCORE <GetAllGameScore(账号累计,哨兵值)> <GetArea(对局领地格数)>"
-                nums = re.findall(rb"@SCORE\s+(\d+)\s+(\d+)", payload)
-                if nums:
-                    self.client_score = int(nums[0][1])   # 用第二个 GetArea 作为对局分数
-                    if getattr(self, "_last_score_log", None) != nums[0]:
-                        self._last_score_log = nums[0]
-                        log.info("conv=%08x @SCORE raw=%d area=%d", self.conv, int(nums[0][0]), int(nums[0][1]))
+                # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
+                ms = re.findall(rb"@SCORE\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", payload)
+                if ms:
+                    a = [int(x) for x in ms[0]]
+                    self.client_score = a[0]
+                    self.client_stru = {"all": a[0], "area": a[1], "combo": a[2],
+                                        "kill": a[3], "kill_count": a[4]}
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
