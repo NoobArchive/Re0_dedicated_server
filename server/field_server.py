@@ -522,9 +522,15 @@ def main():
     # **并丢弃已入队的数据报**。一旦往一个已关闭的客户端端口发过包，就会开始丢客户端的数据报
     # → "服务端无响应/ping 上天"。必须关掉这个行为（SIO_UDP_CONNRESET）。
     try:
-        sock.ioctl(getattr(socket, "SIO_UDP_CONNRESET", 0x9800000C), False)
-        log.info("SIO_UDP_CONNRESET disabled (ignore ICMP port-unreachable)")
-    except (AttributeError, OSError) as e:
+        import ctypes
+        _SIO_UDP_CONNRESET = 0x9800000C
+        _in = ctypes.c_ulong(0)      # FALSE: 关闭"ICMP 导致 recvfrom 报 10054"
+        _ret = ctypes.c_ulong(0)
+        _rc = ctypes.windll.ws2_32.WSAIoctl(sock.fileno(), _SIO_UDP_CONNRESET,
+                                            ctypes.byref(_in), ctypes.sizeof(_in),
+                                            None, 0, ctypes.byref(_ret), None, None)
+        log.info("WSAIoctl SIO_UDP_CONNRESET rc=%s (0=ok)", _rc)
+    except Exception as e:  # noqa: BLE001
         log.info("SIO_UDP_CONNRESET not applied: %s", e)
     log.info("Field server (UDP+KCP) listening on udp %s:%d", args.host, args.port)
 
