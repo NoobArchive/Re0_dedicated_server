@@ -677,9 +677,13 @@ class FieldSession:
                     if {2, 3} <= AI_DEAD and not self.finished:
                         self._finish_match(2)
             elif b"@SCORE" in payload:
-                mm = re.search(rb"@SCORE\s+(\d+)", payload)
-                if mm:
-                    self.client_score = int(mm.group(1))
+                # 客户端上报 "@SCORE <GetAllGameScore(账号累计,哨兵值)> <GetArea(对局领地格数)>"
+                nums = re.findall(rb"@SCORE\s+(\d+)\s+(\d+)", payload)
+                if nums:
+                    self.client_score = int(nums[0][1])   # 用第二个 GetArea 作为对局分数
+                    if getattr(self, "_last_score_log", None) != nums[0]:
+                        self._last_score_log = nums[0]
+                        log.info("conv=%08x @SCORE raw=%d area=%d", self.conv, int(nums[0][0]), int(nums[0][1]))
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
