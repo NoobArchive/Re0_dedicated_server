@@ -53,3 +53,26 @@
 - GM `/add_item` 在 Field 无效果是**预期的**：`CGameSceneClient::DropOut` 服务器模式下 `IsServer()` 直接返回，
   掉落完全交给服务端。
 - Field 里生成的是**经验水晶**（mapitem 15）而非金币——原版设计/怪癖。
+
+## 2026-10-05 追加
+
+### 已完成
+- **改名框每次弹**：根因是 `FirstEvent` 的 `eFE_Rename`(bit0) 没置位（"第一次进服务端本的免费改名机会"）。
+  `playerdb.make_rich_character` 的 `FirstEvent(893+28)` 加上 `bit0`；并补丁了现有存档；World 重启。
+  实测不再弹。
+- **服务端道具段下发外围场景**（已验证，**未打补丁客户端**也出现）：
+  `AnswerJoinRoomSucceed` 的 `itemCount` 段，每条 `u16 id, 24B SItemContext(ctx[0:2]=mapitem.nModID),
+  i32 x, i32 y`；`CModelConfig::Load` 读的就是 `map/mapitem.txt`，所以 ctx[0:2]=nModID 决定模型。
+  `responses.build_item_entry` + `field_server.build_outer_items`（map.txt mapID1 的 5 个区域中心）。
+- Git 仓库（`Re0_dedicated_server`）已提交 Field/World 相关改动。
+
+### 新发现 / TODO
+- **`ValidateResult +4`**：`==1` 表示"新角色"（触发改名/新手流程）。老存档必须发 0，只有新存档发 1
+  （`build_validate_result(is_new=...)`）。
+- **道具段只能放"点物体"**：外围的**围栏 barrier**（`map.txt` 区域带矩形+`nDir`+`nTongxing`）用道具段复现不了，
+  所以纯服务端方案的场地边缘少了围栏。要完全一致，要么保留客户端 `CreateMapItem` 补丁，
+  要么继续找"服务端触发 `CreateMapItem`"的通道（目前没找到），或把 barrier 也想办法下发。
+- **掉落拾取**：`CItemClient::OnCircle` 服务器模式下直接 return；需服务端跟踪掉落物对象ID+坐标，
+  在收到 `C2F #2` 时判邻近 → 发 `#3 CF2C_NotifyPlayerDestroy(id, killer=0)` 移除 + 给奖励。
+- **死亡掉落+重生**：`/suicide` 无掉落、不能重生（需 `/ForceCloseField`）。`#3` 的 `killer!=0` 分支
+  会 `KilledByPlayer + CPlayer::Die`；重生流程待查。
