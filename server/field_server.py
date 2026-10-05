@@ -524,7 +524,9 @@ class FieldSession:
                 py = int.from_bytes(body[2:4], "little")   # posY
                 tx = int.from_bytes(body[4:6], "little")   # targetX (logic)
                 ty = int.from_bytes(body[6:8], "little")   # targetY
-                cx, cy = (px // 16) & 0xFF, (py // 16) & 0xFF
+                # ⚠️ 起点用服务端自己记的格子：客户端的 pos 常滞后于服务端已走到的位置，
+                #    若拿它当起点会"重复从旧点往前走"→ 走回自己刚踩的轨迹 → 误判为交叉 → 提前填充。
+                cx, cy = self.last_px
                 tcx, tcy = (tx // 16) & 0xFF, (ty // 16) & 0xFF
                 # 服务端权威：逐格走，维护领地（trail + 自碰消除）
                 steps = 0
