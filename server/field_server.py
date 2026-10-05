@@ -34,9 +34,9 @@ SEND_OBSERVED = False
 # 因此服务端**不再下发 #17 填充**（否则双重填充）；服务端仍跟踪轨迹用于分数/击杀。
 SEND_MANOR_FILL = False
 
-# 方案 B：领地由客户端本地计算。服务端只**镜像 C2F #4 上报**（`[4][x][y][valuation]`），
-# 不再自算填充/闭环（否则与客户端打架）。
-CLIENT_AUTHORITATIVE = True
+# 方案 B：领地**画面**由客户端本地计算；但 `C2F #4` 是稀疏上报，不足以做分数，
+# 故服务端**仍自算领土用于分数/击杀**（不下发 `#17`，画面由客户端负责）。
+CLIENT_AUTHORITATIVE = False
 
 log = logging.getLogger("field")
 
@@ -582,12 +582,9 @@ class FieldSession:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         elif msg_id == C2F_MANOR_UNIT:
             # C2F #4 = 客户端上报"已画的新地块"（CManorUnit 的 valuation）`[4][u8 x][u8 y][u8 val]`
-            # 方案 B：服务端领地**镜像**客户端上报，保证分数/击杀判定与客户端一致。
+            # 注：这是**稀疏**上报，不用来做分数（分数由服务端自算，见 CLIENT_AUTHORITATIVE）。
             if len(payload) >= 4:
-                mx, my, val = payload[1], payload[2], payload[3]
-                if 0 <= mx < MANOR_W and 0 <= my < MANOR_H:
-                    TERRITORY[my * MANOR_W + mx] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
-                    self.check_ai_kills([(mx, my)])
+                log.debug("C2F #4 ManorUnit x=%d y=%d val=%d", payload[1], payload[2], payload[3])
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val
