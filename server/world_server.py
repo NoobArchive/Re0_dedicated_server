@@ -15,6 +15,7 @@
 from __future__ import annotations
 import argparse
 import asyncio
+import json
 import logging
 import os
 import time
@@ -55,6 +56,7 @@ from .responses import (
     build_answer_upload_jpg_image, build_answer_delete_picture, build_answer_picture_data,
     build_answer_followees_rank, build_answer_world_record, build_answer_world_max_record,
     build_notify_friend_init_data,
+    build_notify_balance_finished,
     DEFAULT_NICKNAME,
 )
 
@@ -209,6 +211,36 @@ async def send_field_info_later(writer: asyncio.StreamWriter, delay: float):
         return
 
 
+async def field_result_loop(writer: asyncio.StreamWriter, account_id: int):
+    """轮询 `saves/field_result_<account>.json`：Field 结束对局时写入、World 据此下发 `#27` 结算。"""
+    p = SAVE_DIR / f"field_result_{account_id}.json"
+    while True:
+        await asyncio.sleep(1.0)
+        if not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text("utf-8"))
+            p.unlink()
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            msg = build_notify_balance_finished(
+                settlement_type=data.get("settlementType", 2),
+                team_rank=data.get("teamRank", 0),
+                player_rank=data.get("playerRank", 0),
+                run_time=data.get("runTime", 0),
+                all_score=data.get("allScore", 0),
+                area_score=data.get("areaScore", 0),
+                kill_count=data.get("killCount", 0),
+                teams=data.get("teams", []),
+            )
+            writer.write(msg)
+            await writer.drain()
+            log.info("-> #27 CNotifyBalanceFinished (field end) score=%s", data.get("allScore"))
+        except (ConnectionError, asyncio.CancelledError):
+            return
+
+
 async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     peer = writer.get_extra_info("peername")
     log.info("client connected: %s", peer)
@@ -258,6 +290,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 log.info("sent CW2C_ValidateResult + #90 GameSwitch=0x%X + Social #3001 FriendInitData", GAME_SWITCH)
                 if sync_task is None:
                     sync_task = asyncio.create_task(sync_time_loop(writer))
+                    asyncio.create_task(field_result_loop(writer, account_id))
             elif msg_id == C2W_QUERY_ACTIVITY:
                 writer.write(build_answer_sign_in_activity_state())
                 writer.write(build_answer_roll_activity_state())

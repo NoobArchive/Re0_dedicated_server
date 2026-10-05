@@ -403,6 +403,61 @@ def build_answer_world_max_record(rows) -> bytes:
     return encode_frame(b.bytes())
 
 
+def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
+                                  player_rank: int = 0, is_observer: bool = False,
+                                  old_star: int = 0, newest_star: int = 0,
+                                  max_coin: int = 0xFFFFFFFF, run_time: int = 0,
+                                  all_score: int = 0, area_score: int = 0,
+                                  combo_score: int = 0, kill_score: int = 0,
+                                  kill_count: int = 0, teams=None) -> bytes:
+    """#27 CNotifyBalanceFinished：World→客户端，**结束对局**。
+
+    客户端 `OnNetReply`：`RoomOver()` + 关闭 Field 连接 + 弹结算。
+    结构见 `PrtShellWorld2Client.lua:OnUnpack` +
+    `CBufferStream.UnpackStruScore/UnpackRhythmData`：
+      StruScore : u32 all,allCoin,area,combo,kill; u8 killCount; u32 node,pickUp;
+                  u32[4] maxGrade; u8 serialKillType; u32 serialKillCoin,maxKillCoin
+      RhythmData: u32 maxCombo,totle; u8 evaluate; u32[4] aryCount
+      teams     : [[{account_id,name,object_id,equip_id,head_icon_id,ladder_star,all_score}, ...], ...]
+    `settlement_type`：0=时间到 1=圈地全图 2=其他人都死(团灭) 3=当前结束。
+    """
+    b = Buf()
+    b.u16(27)
+    b.u8(settlement_type)
+    b.u32(team_rank)
+    b.u32(player_rank)
+    b.u8(1 if is_observer else 0)
+    b.u32(old_star); b.u32(newest_star); b.u32(max_coin); b.u32(run_time)
+    # StruScore
+    b.u32(all_score); b.u32(0); b.u32(area_score); b.u32(combo_score); b.u32(kill_score)
+    b.u8(kill_count)
+    b.u32(0); b.u32(0)             # nNodeCount, nPickUpCoin
+    for _ in range(4):             # aryMaxGrade[eHG_Count=4]
+        b.u32(0)
+    b.u8(0)                        # nSerialKillType
+    b.u32(0); b.u32(0)             # serialKillCoin, maxKillCoin
+    # RhythmData
+    b.u32(0); b.u32(0); b.u8(0)    # maxCombo, totle, evaluate
+    for _ in range(4):             # aryCount[eVal_Count=4]
+        b.u32(0)
+    # battleInfo
+    b.u32(0)
+    # settlementTeams
+    teams = teams or []
+    b.u32(len(teams))
+    for players in teams:
+        b.u32(len(players))
+        for p in players:
+            b.u64(p.get("account_id", 0))
+            b.fixed_str(p.get("name", DEFAULT_NICKNAME), CHARNAME_BYTE_SIZE + 1)
+            b.u16(p.get("object_id", 0))
+            b.u16(p.get("equip_id", 0))
+            b.u16(p.get("head_icon_id", 0))
+            b.u32(p.get("ladder_star", 0))
+            b.u32(p.get("all_score", 0))
+    return encode_frame(b.bytes())
+
+
 def build_notify_friend_init_data() -> bytes:
     """
     Social #3001 CNotifyFriendInitData（空好友列表）。

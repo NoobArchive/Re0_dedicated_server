@@ -241,6 +241,8 @@ class FieldSession:
         self.trail_set: set[int] = set()
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
+        self.finished = False           # 对局是否已结束（避免重复结算）
+        self.join_ms = now_ms()
         self.last_seen_ms = 0
         SESSIONS[conv] = self
 
@@ -361,6 +363,32 @@ class FieldSession:
                 self.broadcast(m, exclude_self=True)
             log.info("conv=%08x AI kill: teamIndex=%d objectID=%d by %d",
                      self.conv, idx, ai_oid, self.object_id)
+        # 团灭全场 → 结束对局（让 World 下发 #27 结算，客户端 RoomOver）
+        if len(AI_DEAD) >= 2 and not self.finished:
+            self._finish_match(2)
+
+    def _finish_match(self, settlement_type: int = 2):
+        """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
+        import json
+        if self.finished:
+            return
+        self.finished = True
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
+        labels = ["Painter", "TeamAI_1", "TeamAI_2"]
+        teams = [[{"account_id": (self.account if i == 0 else 0),
+                   "name": labels[i] if i < len(labels) else f"AI{i}",
+                   "object_id": i + 1, "equip_id": 1, "head_icon_id": 0,
+                   "ladder_star": 0, "all_score": scores[i]}]
+                 for i in range(len(TEAM_SPAWNS))]
+        data = {"settlementType": settlement_type, "teamRank": 0, "playerRank": 0,
+                "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
+                "allScore": scores[0], "areaScore": scores[0],
+                "killCount": len(AI_DEAD), "teams": teams}
+        (SAVE_DIR / f"field_result_{self.account}.json").write_text(
+            json.dumps(data), "utf-8")
+        log.info("conv=%08x MATCH FINISHED type=%d score=%d -> field_result_%d.json",
+                 self.conv, settlement_type, scores[0], self.account)
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
