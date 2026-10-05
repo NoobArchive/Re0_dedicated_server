@@ -375,7 +375,7 @@ class FieldSession:
         if len(AI_DEAD) >= 2 and not self.finished:
             self._finish_match(2)
 
-    def _finish_match(self, settlement_type: int = 2):
+    def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
         import json
         if self.finished:
@@ -400,7 +400,12 @@ class FieldSession:
                    "head_icon_id": (my_head if i == 0 else 0),
                    "ladder_star": 0, "all_score": scores[i]}]
                  for i in range(len(TEAM_SPAWNS))]
-        data = {"settlementType": settlement_type, "teamRank": 0, "playerRank": 0,
+        # 名次：按分数降序；己方出局时强制非第一名（否则客户端首屏会显示"完胜"）
+        order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+        my_rank = order.index(0)
+        if self_out and my_rank == 0:
+            my_rank = len(scores) - 1
+        data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": my_rank,
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
                 "allScore": scores[0], "areaScore": scores[0],
                 "killCount": len(AI_DEAD), "teams": teams}
@@ -650,7 +655,7 @@ class FieldSession:
             # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。客户端本地"己方死亡/出局"时发 "@SELFOUT"。
             if b"@SELFOUT" in payload:
                 log.info("conv=%08x C2F #7 SELFOUT (own team out)", self.conv)
-                self._finish_match(3)
+                self._finish_match(3, self_out=True)
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
