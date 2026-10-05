@@ -211,6 +211,7 @@ class FieldSession:
         self.color = TEAM_COLORS[0]
         self.trail: list[tuple[int, int]] = []
         self.trail_set: set[int] = set()
+        self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.last_seen_ms = 0
         SESSIONS[conv] = self
 
@@ -268,21 +269,31 @@ class FieldSession:
             self.kcp.send_now(bytes(frames), now_ms())
 
     def send_manor_fill(self, cells):
-        """把服务端算出的新增领地格子用 F2C #17 逐格下发（本机 + 其他人），合批发送。
+        """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
 
         客户端 `#17` → `CGameScene::AddManor(id,pos,size,_,color)` → `CManor::Init`，
         `size=16` 正好填 1 格。manorID 复用已有 manor，即扩展同一块领地。
+        大闭环一次可上千格（≈28KB），必须摊开，否则突发丢包 → 客户端 ping 暴涨 → 重连循环。
         """
         if not cells:
             return
         cells = cells[:MANOR_FILL_MAX]
         msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color)
                 for (cx, cy) in cells]
-        self.send_field_many(msgs)
+        self.outbox.extend(msgs)
         for sess in list(SESSIONS.values()):
             if sess is self or not sess.joined:
                 continue
-            sess.send_field_many(msgs)
+            sess.outbox.extend(msgs)
+
+    def drain_outbox(self, limit: int = 24):
+        """每轮最多发 limit 条排队载荷（合批成一个 KCP 消息），把 #17 突发摊到 ~百毫秒级。"""
+        if not self.outbox:
+            return
+        n = min(limit, len(self.outbox))
+        chunk = self.outbox[:n]
+        del self.outbox[:n]
+        self.send_field_many(chunk)
 
     def broadcast_score(self):
         """所有队伍都上榜（含 AI/占位）：objectID 1..3 ↔ manor_index 0..2。"""
@@ -471,22 +482,23 @@ def main():
     log.info("Field server (UDP+KCP) listening on udp %s:%d", args.host, args.port)
 
     SESSIONS.clear()
-    sock.settimeout(1.0)
+    sock.settimeout(0.01)   # 短超时：让 #17 发送队列能按节奏摊开 + kcp.update 更频繁（稳 ping）
     last_bc = 0
     while True:
+        now = now_ms()
+        # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
+        for sess in list(SESSIONS.values()):
+            if sess.joined:
+                sess.drain_outbox(24)
+                sess.kcp.update(now)
+        if now - last_bc >= 1000:
+            last_bc = now
+            first = next((s for s in SESSIONS.values() if s.joined), None)
+            if first is not None:
+                first.broadcast_score()
         try:
             data, addr = sock.recvfrom(65535)
         except socket.timeout:
-            # 定期驱动 KCP + 广播排行榜（兼作保活，避免客户端长时间收不到数据而判掉线）
-            now = now_ms()
-            for sess in list(SESSIONS.values()):
-                if sess.joined:
-                    sess.kcp.update(now)
-            if now - last_bc >= 1000:
-                last_bc = now
-                first = next((s for s in SESSIONS.values() if s.joined), None)
-                if first is not None:
-                    first.broadcast_score()
             continue
         except OSError as e:
             # Windows UDP 在收到 ICMP port-unreachable 后会抛 ConnectionResetError(10054)
