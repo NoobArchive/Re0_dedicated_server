@@ -23,6 +23,9 @@ log = logging.getLogger("version")
 
 ARGS: argparse.Namespace
 
+# 客户端会从本服拉取 data 资源（Lua 等）：/data/<rel> → <workspace>/V3-1.3.3/Lua/<rel>
+LUA_ROOT = Path(__file__).resolve().parent.parent.parent.parent / "Lua"
+
 
 def version_inf() -> str:
     base = f"http://{ARGS.public_host}:{ARGS.port}"
@@ -90,6 +93,16 @@ class Handler(BaseHTTPRequestHandler):
             p = Path(ARGS.apk)
             if p.is_file():
                 return self._send(p.read_bytes(), "application/vnd.android.package-archive")
+        # 下发 data 资源（尤其是打过补丁的 Lua）
+        if lower.startswith("/data/"):
+            p = LUA_ROOT / path[len("/data/"):]
+            try:
+                ok = p.is_file() and p.resolve().is_relative_to(LUA_ROOT.resolve())
+            except (OSError, ValueError):
+                ok = False
+            if ok:
+                return self._send(p.read_bytes(), "text/plain; charset=utf-8")
+            return self._send(b"not found\n", status=404)
         return self._send(b"not found\n", status=404)
 
 
