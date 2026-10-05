@@ -10,6 +10,23 @@
 
 ## 2026-10-05
 
+### Field：服务端闭环填充 → 下发客户端（F2C #17）— `ee15ccb`
+- **`#17 CF2C_NotifyManorCreate` 参数核对完成**（handler 0x3883a4 → `CGameScene::AddManor` 0x338fec，18 字节）：
+  `[u8 17][u32 manorID][i16 x][i16 y][u32 sizePixels][u32 unitValue][u8 color]`。
+  - `size != 0` → `CManor::Init(pos, size, color)`：以 (x,y) **像素**为中心填 `size/16` 格见方；
+    **`size=16` 正好 1 格**（`v4=1, v7=0`）→ 逐格发即可精确填充任意形状。
+  - `Init` 的第 4 参（来自 **+13 的 u32**）会成为每个 unit 的 value（客户端 `AddManorUnit` 拿它当颜色），
+    所以 **+13 与 +17 都要填 color**，否则填出来的格子是 0 号色。
+  - `manorID` 已存在则复用该 manor（`AddManor` 先查树）→ 可对同一 manor 反复 `#17` 追加填充。
+- **manor 索引 ↔ ID 映射**（`AnswerJoinRoom` handler 0x388c4c）：grid 高 4 位 = manor 索引，
+  对应第 N 个 entry 的 manorID；本服 `entries[0].manorID = 1` → **玩家（index 0）= manorID 1**。
+- **已实现**：`_fill_enclosed` 返回新增格子 → 逐格 `#17` 下发给本机 + 广播其他人（`send_manor_fill`），
+  并刷新排行榜。`server/field_server.py`、`server/responses.py`。
+- **顺带解出**：`#26 NotifyCollideExpUnit`（`[u16 itemID][u8 playerID]` → 飞行特效 + `CItem::OnCircle` 拾取）、
+  `#23 NotifyPropertyChange`（`[u8 idx][u32 val]` → `SetSimple32Property`）、`#6 NotifyPositionChanged`、
+  `#12 NotifyPlayerState`、`#25 NotifyExpManorCreate`（`CreatExpUnit`）、`#27 NotifyExpFreeCircle`。
+- 待实测：进对局画轨迹并绕回自己领地，闭合区域是否填色。
+
 ### Field：节奏判定通道（C2F #8 → F2C #7）
 - **更正**：`C2F #8` **不是心跳**，而是 `CPlayerClient::NotifyRhythm` 的**节奏判定上报**：`[u8 8][u8 valuation 0..3]`。
 - 反方向 `#7 CF2C_NotifySetRhythmValue`（`[7][id|flags][u8 x][u8 y]`，handler 调 `player->vtable+116`）是把某玩家的节奏值中继给其他人。
@@ -61,11 +78,13 @@
 
 - [ ] **轨迹线节奏伸缩**：轨迹线随节奏判定（valuation 0..3）伸缩（类《节奏地牢》音游判定）。
   `#8→#7` 中继已接；服务端是否需用节奏值改变轨迹线/速度待定（`CPlayerClient::RhythmSpeed`/`SpeedUp`）。
-- [ ] **paper.io 式圈地消除**：轨迹自交 → 闭环部分消失；与队友轨迹相交 → 若能连同己方领地闭环则成领地。
-  客户端 `CPlayerClient::OnSetPosition`（服务器分支）会逐格走线 + 查 manor 归属；需确认由客户端还是服务端实现。
+- [ ] **paper.io 式圈地消除**：轨迹自交 → 闭环部分消失。**服务端填充已实现并用 `#17` 逐格下发**（`ee15ccb`）；
+  客户端服务器模式下**本地不画领地**（`CPlayer::OnSetPosition`/`CManorLine::BreakOn` 只在非服务器模式跑），
+  所以填充只能由服务端算 + 下发 → 通道已打通，**待实机确认**。
+- [ ] **与队友轨迹相交成领地**：尚未做（需按 team 合并 trail/manor）。
 - [ ] **本机"逐格/节奏"与 director 权威**：director 不吃 `F2C #4`；本机移动/轨迹是本地权威。
-- [ ] **领地同步通道**：服务端已维护领地网格，但"客户端如何收到领地格子变化"尚未解出
-  （候选：`AnswerJoinRoom` 同款数据 / `#17`）。这是让"自交消除/圈地"在**画面**上出现的关键。
+  `CPlayerClient::UpdateNodeValuation` 负责本机轨迹线 unit 的 valuation（含节奏伸缩）并上报 `C2F #4`。
+- [x] **领地同步通道 = `#17 CF2C_NotifyManorCreate`**（`size=16` 逐格填）— `ee15ccb`。
 - [ ] **掉落拾取**：`CItemClient::OnCircle` 服务器模式直接 return；需服务端跟踪掉落物对象ID+坐标，
   收到 `C2F #2` 判邻近 → 发 `#3 NotifyPlayerDestroy(id, killer=0)` 移除 + 给奖励。
 - [ ] **死亡掉落 + 重生**：`/suicide` 无掉落、不能重生（需 `/ForceCloseField`）。
