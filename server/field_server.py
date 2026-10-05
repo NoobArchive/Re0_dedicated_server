@@ -45,6 +45,7 @@ MANOR_W = 120
 MANOR_H = 120
 MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
 FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异常，放弃（服务端仅用于分数）
+MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=300000ms）；到点 → 结算(类型0)
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -666,6 +667,10 @@ def main():
                 sess.kcp.update(now)
         if now - last_bc >= 1000:
             last_bc = now
+            # 对局倒计时：到点 → 结算（类型 0=时间到）。这是最可靠的结束条件。
+            for s in list(SESSIONS.values()):
+                if s.joined and not s.finished and (now - s.join_ms) >= MATCH_LIMIT_MS:
+                    s._finish_match(0)
             first = next((s for s in SESSIONS.values() if s.joined), None)
             if first is not None:
                 first.broadcast_score()
