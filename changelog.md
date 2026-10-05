@@ -10,6 +10,13 @@
 
 ## 2026-10-05
 
+### Field：分数/节奏由客户端上报（去幽灵涨分）
+- 客户端 `CGameMainLua:OnUpdateWnd`（每秒）上报 `C2F #7`：
+  `@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>`、
+  `@RHYTHM <maxCombo> <totle> <evaluate> <ary[1..4]>`（取自 `GetScoreInfo`/`GetRhythmData` + `Unpack*`）。
+- 服务端：排行榜 `#14` 用上报 `nAllScore`；结算 `#27` 的 StruScore/RhythmData 用上报值。
+- 注意 `GetAllGameScore()` = 账号累计分（哨兵 999999999），不是对局分。
+
 ### Field：结算闭环 + 重进修复（方案B）
 - **结算链路**：Field 写 `field_result_<账号>.json` → World 全局单轮询（`ACCOUNT_WRITERS`）→ 下发 **W2C #27 `CNotifyBalanceFinished`**
   （字段按 `PrtShellWorld2Client.lua:OnUnpack` 还原）→ 客户端 `RoomOver` + 关 Field 连接 + 弹结算。
