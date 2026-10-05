@@ -518,6 +518,14 @@ def main():
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
+    # Windows UDP 坑：收到 ICMP port-unreachable 后，后续 recvfrom 会抛 WSAECONNRESET(10054)
+    # **并丢弃已入队的数据报**。一旦往一个已关闭的客户端端口发过包，就会开始丢客户端的数据报
+    # → "服务端无响应/ping 上天"。必须关掉这个行为（SIO_UDP_CONNRESET）。
+    try:
+        sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        log.info("SIO_UDP_CONNRESET disabled (ignore ICMP port-unreachable)")
+    except (AttributeError, OSError) as e:
+        log.info("SIO_UDP_CONNRESET not applied: %s", e)
     log.info("Field server (UDP+KCP) listening on udp %s:%d", args.host, args.port)
 
     SESSIONS.clear()
