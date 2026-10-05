@@ -237,28 +237,62 @@ class FieldSession:
                 sess.kcp.send_now(framed, now_ms())
 
     def advance(self, cell):
-        """服务端领地维护：走一格。撞自己领地 → 消除填充；撞别人 → 清 trail。"""
+        """服务端领地维护：走一格（**路径式轨迹**）。
+
+        语义对照客户端基类 `CPlayer::OnSetPosition`（本地模式）：
+          - 走到空格：轨迹加尾（extend）
+          - 回走一格（= 轨迹倒数第二格）：收尾（unwind）
+          - 踩到自己的轨迹（非回退）：交叉 → 闭环填充
+          - 踩到自己领地（从外部回来）：回领地 → 闭环填充
+          - 踩到敌方领地：撞墙 → 清轨迹
+        """
         x, y = cell
         if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
             return None
         i = y * MANOR_W + x
         v = TERRITORY[i]
-        if v == 0xFF:
-            if i not in self.trail_set:
-                self.trail.append(cell)
-                self.trail_set.add(i)
+
+        # 1) 自己领地：从外部回来 → 闭环
+        if v != 0xFF and (v >> 4) == self.manor_index:
+            if self.trail:
+                n, cells = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+                self.trail.clear()
+                self.trail_set.clear()
+                if n:
+                    log.info("conv=%08x FILL +%d cells, score=%d", self.conv, n,
+                             territory_score(self.manor_index))
+                    return ("fill", cells)
             return None
-        if (v >> 4) == self.manor_index:
-            n, cells = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+
+        # 2) 敌方领地：撞墙
+        if v != 0xFF:
             self.trail.clear()
             self.trail_set.clear()
+            return ("hit", 0)
+
+        # 3) 空格
+        # 3a) 回退一格 → 收线
+        if len(self.trail) >= 2 and cell == self.trail[-2]:
+            tail = self.trail.pop()
+            self.trail_set.discard(tail[1] * MANOR_W + tail[0])
+            return ("unwind", tail)
+        # 3b) 交叉自己的轨迹 → 闭环
+        if i in self.trail_set:
+            idx = self.trail.index(cell)
+            loop = set(self.trail[idx:])
+            n, cells = _fill_enclosed(loop, self.manor_index, self.color)
+            for c in self.trail[idx + 1:]:
+                self.trail_set.discard(c[1] * MANOR_W + c[0])
+            del self.trail[idx + 1:]
             if n:
-                log.info("conv=%08x FILL +%d cells, score=%d", self.conv, n,
+                log.info("conv=%08x FILL(cross) +%d cells, score=%d", self.conv, n,
                          territory_score(self.manor_index))
-            return ("fill", cells)
-        self.trail.clear()
-        self.trail_set.clear()
-        return ("hit", 0)
+                return ("fill", cells)
+            return None
+        # 3c) 正常前进 → 加尾
+        self.trail.append(cell)
+        self.trail_set.add(i)
+        return None
 
     def send_field_many(self, payloads, chunk: int = 48):
         """把多条 F2C 载荷合批进一个 KCP 消息（每帧 `[BE16 len][payload]`）。
@@ -477,11 +511,19 @@ class FieldSession:
                 # 服务端权威：逐格走，维护领地（trail + 自碰消除）
                 steps = 0
                 while (cx, cy) != (tcx, tcy) and steps < 64:
-                    nx = cx + (1 if tcx > cx else (-1 if tcx < cx else 0))
-                    ny = cy + (1 if tcy > cy else (-1 if tcy < cy else 0))
+                    if tcx > cx:
+                        nx, ny = cx + 1, cy
+                    elif tcx < cx:
+                        nx, ny = cx - 1, cy
+                    elif tcy > cy:
+                        nx, ny = cx, cy + 1
+                    elif tcy < cy:
+                        nx, ny = cx, cy - 1
+                    else:
+                        break
                     res = self.advance((nx, ny))
                     if res and res[0] == "fill":
-                        # 服务端算出的新增领地 → 逐格 #17 下发（本机绘制 + 其他人同步）
+                        # 服务端算出的新增领地 → 正方形 #17 下发（本机绘制 + 其他人同步）
                         self.send_manor_fill(res[1])
                         self.broadcast_score()
                     # 广播给其他人（不含自己：director 不吃 F2C #4，发给自己会瞬移）
