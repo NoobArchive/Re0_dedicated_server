@@ -363,16 +363,13 @@ class FieldSession:
         """
         cs = set(cells)
         for idx in (1, 2):
-            if idx in AI_DEAD or TEAM_SPAWNS[idx] not in cs:
+            oid = idx + 1
+            if oid in AI_DEAD or TEAM_SPAWNS[idx] not in cs:
                 continue
-            AI_DEAD.add(idx)
-            ai_oid = idx + 1                      # 占位 AI 的 objectID：2/3
-            # 只做记账；**不发任何 F2C**。方案 B 下客户端本地处理击杀；
-            # 之前发 #15 会导致客户端"卡住/189"，#3 会导致二次死亡崩溃。
-            log.info("conv=%08x AI out: teamIndex=%d objectID=%d by %d",
-                     self.conv, idx, ai_oid, self.object_id)
+            AI_DEAD.add(oid)
+            log.info("conv=%08x AI out: objectID=%d by fill", self.conv, oid)
         # 团灭全场 → 结束对局（让 World 下发 #27 结算，客户端 RoomOver）
-        if len(AI_DEAD) >= 2 and not self.finished:
+        if {2, 3} <= AI_DEAD and not self.finished:
             self._finish_match(2)
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
@@ -655,10 +652,20 @@ class FieldSession:
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         elif msg_id == C2F_SEND_SCRIPTED_CMD:
-            # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。客户端本地"己方死亡/出局"时发 "@SELFOUT"。
+            # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。方案B下客户端本地判死：
+            #   本机死亡 → "@SELFOUT"；某个敌方(AI)死亡 → "@ENEMYOUT <objectID>"。
+            import re
             if b"@SELFOUT" in payload:
                 log.info("conv=%08x C2F #7 SELFOUT (own team out)", self.conv)
                 self._finish_match(3, self_out=True)
+            elif b"@ENEMYOUT" in payload:
+                mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
+                oid = int(mm.group(1)) if mm else 0
+                if oid:
+                    AI_DEAD.add(oid)
+                    log.info("conv=%08x C2F #7 ENEMYOUT oid=%d dead=%s", self.conv, oid, sorted(AI_DEAD))
+                    if {2, 3} <= AI_DEAD and not self.finished:
+                        self._finish_match(2)
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
