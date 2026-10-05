@@ -330,10 +330,16 @@ class FieldSession:
             if idx in AI_DEAD or TEAM_SPAWNS[idx] not in cs:
                 continue
             AI_DEAD.add(idx)
-            msg = build_notify_player_kill(self.object_id)
-            self.send_field(msg)
-            self.broadcast(msg, exclude_self=True)
-            log.info("conv=%08x AI kill: teamIndex=%d by objectID=%d", self.conv, idx, self.object_id)
+            ai_oid = idx + 1                      # 占位 AI 的 objectID：2/3
+            # #3 [u8 id][u8 killer]：killer!=0 → KilledByPlayer + CPlayer::Die（真正死亡）
+            destroy = bytes([3, ai_oid & 0xFF, self.object_id & 0xFF])
+            # #15 [u16 killerID] → scene vtable+256（击杀提示/音效）
+            kill = build_notify_player_kill(self.object_id)
+            for m in (destroy, kill):
+                self.send_field(m)
+                self.broadcast(m, exclude_self=True)
+            log.info("conv=%08x AI kill: teamIndex=%d objectID=%d by %d",
+                     self.conv, idx, ai_oid, self.object_id)
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
