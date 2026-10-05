@@ -374,17 +374,26 @@ class FieldSession:
                      len(succeed), equip)
         elif msg_id == C2F_NATIVE_MOVE_TO:
             if len(body) >= 8:
-                fx16 = int.from_bytes(body[0:2], "little")
-                fy16 = int.from_bytes(body[2:4], "little")
-                tx16 = int.from_bytes(body[4:6], "little")
-                ty16 = int.from_bytes(body[6:8], "little")
-                fc = ((fx16 >> 4) & 0xFF, (fy16 >> 4) & 0xFF)
-                tc = ((tx16 >> 4) & 0xFF, (ty16 >> 4) & 0xFF)
-                # TODO: C2F #2 字段语义未完全确认（3/4 字段不是目标格）→ 暂不广播/不步进，
-                # 否则会把角色瞬移很远并导致 KCP 拥塞断连。仅记录待研究。
-                log.info("C2F #2 MoveTo %s f16=%04x,%04x t16=%04x,%04x (fc=%s tc=%s)",
-                         payload[:15].hex(), fx16, fy16, tx16, ty16, fc, tc)
-                self.last_px = fc
+                px = int.from_bytes(body[0:2], "little")   # posX (logic)
+                py = int.from_bytes(body[2:4], "little")   # posY
+                tx = int.from_bytes(body[4:6], "little")   # targetX (logic)
+                ty = int.from_bytes(body[6:8], "little")   # targetY
+                cx, cy = (px // 16) & 0xFF, (py // 16) & 0xFF
+                tcx, tcy = (tx // 16) & 0xFF, (ty // 16) & 0xFF
+                # 服务端权威：逐格走，维护领地（trail + 自碰消除）
+                steps = 0
+                while (cx, cy) != (tcx, tcy) and steps < 64:
+                    nx = cx + (1 if tcx > cx else (-1 if tcx < cx else 0))
+                    ny = cy + (1 if tcy > cy else (-1 if tcy < cy else 0))
+                    self.advance((nx, ny))
+                    # 广播给其他人（不含自己：director 不吃 F2C #4，发给自己会瞬移）
+                    self.broadcast(build_notify_player_move_to(self.object_id,
+                                                               from_px=(cx, cy),
+                                                               to_px=(nx, ny)),
+                                   exclude_self=True)
+                    cx, cy = nx, ny
+                    steps += 1
+                self.last_px = (cx, cy)
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         else:
