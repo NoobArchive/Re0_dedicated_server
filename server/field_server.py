@@ -344,6 +344,16 @@ class FieldSession:
         if n:
             self.kcp.send_now(bytes(frames), now_ms())
 
+    def on_client_manor_cell(self, mx, my):
+        """客户端本地上报涂了一格（C2F #4）：若正好是某占位 AI 的出生格 → 该 AI 出局。
+
+        用于补足"客户端本地灭队"（客户端自己清掉 AI，服务端原本不知道）的感知。
+        """
+        for idx in (1, 2):
+            if TEAM_SPAWNS[idx] == (mx, my):
+                self.check_ai_kills([(mx, my)])
+                return
+
     def check_ai_kills(self, cells):
         """捕获的格子里若有占位 AI 的位置 → 发 `#15 NotifyPlayerKill`（killer=本机）。
 
@@ -616,10 +626,9 @@ class FieldSession:
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         elif msg_id == C2F_MANOR_UNIT:
-            # C2F #4 = 客户端上报"已画的新地块"（CManorUnit 的 valuation）`[4][u8 x][u8 y][u8 val]`
-            # 注：这是**稀疏**上报，不用来做分数（分数由服务端自算，见 CLIENT_AUTHORITATIVE）。
+            # C2F #4 = 客户端上报"已画的新地块" `[4][u8 x][u8 y][u8 val]`（稀疏，不用于分数）
             if len(payload) >= 4:
-                log.debug("C2F #4 ManorUnit x=%d y=%d val=%d", payload[1], payload[2], payload[3])
+                self.on_client_manor_cell(payload[1], payload[2])
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val
