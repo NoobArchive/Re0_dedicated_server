@@ -646,6 +646,11 @@ class FieldSession:
             self.rhythm = val
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
+        elif msg_id == C2F_SEND_SCRIPTED_CMD:
+            # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。客户端本地"己方死亡/出局"时发 "@SELFOUT"。
+            if b"@SELFOUT" in payload:
+                log.info("conv=%08x C2F #7 SELFOUT (own team out)", self.conv)
+                self._finish_match(3)
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
