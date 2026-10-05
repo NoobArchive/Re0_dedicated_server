@@ -409,7 +409,7 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
                                   max_coin: int = 0xFFFFFFFF, run_time: int = 0,
                                   all_score: int = 0, area_score: int = 0,
                                   combo_score: int = 0, kill_score: int = 0,
-                                  kill_count: int = 0, teams=None) -> bytes:
+                                  kill_count: int = 0, teams=None, rhythm=None) -> bytes:
     """#27 CNotifyBalanceFinished：World→客户端，**结束对局**。
 
     客户端 `OnNetReply`：`RoomOver()` + 关闭 Field 连接 + 弹结算。
@@ -437,9 +437,16 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
     b.u8(0)                        # nSerialKillType
     b.u32(0); b.u32(0)             # serialKillCoin, maxKillCoin
     # RhythmData
-    b.u32(0); b.u32(0); b.u8(0)    # maxCombo, totle, evaluate
-    for _ in range(4):             # aryCount[eVal_Count=4]
-        b.u32(0)
+    if rhythm:
+        b.u32(rhythm.get("maxCombo", 0)); b.u32(rhythm.get("totle", 0))
+        b.u8(rhythm.get("evaluate", 0))
+        ary = list(rhythm.get("ary", []))[:4]
+        for v in (ary + [0, 0, 0, 0])[:4]:
+            b.u32(v)
+    else:
+        b.u32(0); b.u32(0); b.u8(0)   # maxCombo, totle, evaluate
+        for _ in range(4):            # aryCount[eVal_Count=4]
+            b.u32(0)
     # battleInfo
     b.u32(0)
     # settlementTeams

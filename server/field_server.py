@@ -244,6 +244,7 @@ class FieldSession:
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
         self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
         self.client_stru = {}           # 客户端上报的对局分项 {all,area,combo,kill,kill_count}
+        self.client_rhythm = None       # 客户端上报的节奏数据
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -415,6 +416,7 @@ class FieldSession:
                 "comboScore": stru.get("combo", 0),
                 "killScore": stru.get("kill", 0),
                 "killCount": stru.get("kill_count", len(AI_DEAD)),
+                "rhythm": self.client_rhythm,
                 "teams": teams}
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
@@ -690,6 +692,13 @@ class FieldSession:
                     self.client_score = a[0]
                     self.client_stru = {"all": a[0], "area": a[1], "combo": a[2],
                                         "kill": a[3], "kill_count": a[4]}
+            elif b"@RHYTHM" in payload:
+                # "@RHYTHM <maxCombo> <totle> <evaluate> <ary1..4>"
+                ms = re.findall(rb"@RHYTHM\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", payload)
+                if ms:
+                    v = [int(x) for x in ms[0]]
+                    self.client_rhythm = {"maxCombo": v[0], "totle": v[1],
+                                          "evaluate": v[2], "ary": v[3:7]}
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 

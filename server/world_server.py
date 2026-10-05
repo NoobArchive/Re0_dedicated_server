@@ -248,6 +248,7 @@ async def field_result_poller():
                     kill_score=data.get("killScore", 0),
                     kill_count=data.get("killCount", 0),
                     teams=data.get("teams", []),
+                    rhythm=data.get("rhythm"),
                 ))
                 await writer.drain()
                 log.info("-> #27 CNotifyBalanceFinished account=%d score=%s",
