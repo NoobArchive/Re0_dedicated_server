@@ -10,6 +10,20 @@
 
 ## 2026-10-05
 
+### 决策：领地改走「方案 B（改客户端一处）」
+- **背景/结论**：服务端复刻圈地逻辑的 RE 成本过高且屡次打不中根因。真正在地图上"画线/画领地"的是**客户端本地**的
+  `CPlayerClient::UpdateNodeValuation`（`SetValuation`），不是服务端的 `#17`；因此"长条领地/提前闭合/回走不收线"改服务端几何收效甚微。
+- **决定采用方案 B**：把客户端 `CPlayerClient::OnSetPosition` 里的 `IsServer()` 分支改为**走基类 `CPlayer::OnSetPosition`**
+  （即本地/离线模式那套圈地逻辑：起线、退绕、交叉闭环、回领地闭环、节奏高度 `SetValuation(line, CSnakeConstant+24)`）。
+  服务端因此退回为「转发 `C2F #4` + 死亡/分数」的角色。
+- **依据**：`config/scene_list.xml` 的 `bServer` 标志——roomType `0/3/4`=0（本地），`1/2/7/8/9/10/13`=1（服务器）；
+  我们的团队模式 = roomType `2`（`bServer=1`）。
+- 详见 `NEXT-SESSION-2.md`。本决策推翻了此前"不改客户端、纯服务端实现圈地"的路线。
+
+### Field：AI 真正击杀（`#3` 带 killer）+ `#15` 提示
+- 填充覆盖占位 AI 出生格时，先发 `#3 [u8 id][u8 killer]`（`killer!=0` → `KilledByPlayer + CPlayer::Die`），再发 `#15 [u16 killerID]`（提示/音效）。
+- 修复交叉结算的索引类型 bug；轨迹近尾端踩线视为"重复走位"忽略（抑制误交叉）。
+
 ### Field：排行榜全队上榜 + 断线重连分析 — `47e7b01`
 - **排行榜**：原来只列 `joined` 会话 → 其他队伍显示 0。改为对 `manor_index 0..2` 全量发 `#14`（objectID 1..3）。
 - **断线重连根因链**（客户端 `CGameConnToField::OnTick` 0x388b14）：

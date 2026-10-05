@@ -30,6 +30,10 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
 SEND_OBSERVED = False
 
+# 方案 B：客户端已打补丁（CPlayerClient::OnSetPosition 走本地基类），圈地/填充由客户端本地完成。
+# 因此服务端**不再下发 #17 填充**（否则双重填充）；服务端仍跟踪轨迹用于分数/击杀。
+SEND_MANOR_FILL = False
+
 log = logging.getLogger("field")
 
 # 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
@@ -348,7 +352,7 @@ class FieldSession:
         `size=16` 正好填 1 格。manorID 复用已有 manor，即扩展同一块领地。
         大闭环一次可上千格（≈28KB），必须摊开，否则突发丢包 → 客户端 ping 暴涨 → 重连循环。
         """
-        if not cells:
+        if not cells or not SEND_MANOR_FILL:
             return
         cells = cells[:MANOR_FILL_MAX]
         msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
