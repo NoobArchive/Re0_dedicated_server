@@ -44,6 +44,7 @@ log = logging.getLogger("field")
 MANOR_W = 120
 MANOR_H = 120
 MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
+FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异常，放弃（服务端仅用于分数）
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -166,20 +167,24 @@ def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
                     seen[j] = 1
                     dq.append(j)
     mark = ((manor_index & 0x0F) << 4) | (color & 0x0F)
-    added = 0
-    changed: list[tuple[int, int]] = []
+    candidates: list[int] = []
     for i in range(W * H):
         if not is_wall(i) and not seen[i]:      # 被闭环围住（空 or 敌）→ 占领
             if TERRITORY[i] != mark:
-                TERRITORY[i] = mark
-                changed.append((i % W, i // W))
-                added += 1
+                candidates.append(i)
     for i in trail:
-        if TERRITORY[i] != mark:
-            TERRITORY[i] = mark
-            changed.append((i % W, i // W))
-            added += 1
-    return added, changed
+        if TERRITORY[i] != mark and i not in candidates:
+            candidates.append(i)
+    # 保护：沿地图边界走会堵住边界 flood 的种子 → 会被算成"圈掉全场"。
+    # 单次闭环超过阈值就放弃，避免爆分/误杀（画面由客户端负责，服务端只用于分数）。
+    if len(candidates) > FILL_CAP:
+        log.info("conv FILL skipped: %d cells > cap %d (likely boundary-hug)", len(candidates), FILL_CAP)
+        return 0, []
+    changed: list[tuple[int, int]] = []
+    for i in candidates:
+        TERRITORY[i] = mark
+        changed.append((i % W, i // W))
+    return len(candidates), changed
 
 # World 落盘的玩家 SPlayerContex（saves/<accountID>.ctx）
 SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
