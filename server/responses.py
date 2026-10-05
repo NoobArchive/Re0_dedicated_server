@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import struct
+
 from .protocol import (
     Buf, encode_frame,
     W2C_ANSWER_GET_ALL_RECORD_NEW, W2C_ANSWER_QUERY_PLAYER_BASE_DATA,
@@ -591,8 +593,9 @@ def build_notify_sys_score(entries, director_id: int = 0) -> bytes:
 
 def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> bytes:
     """
-    `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, i32 x, i32 y`。
-    handler 调 `CGameScene::CreateItem(id, x, y, ctx)`。
+    `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, float x, float y`。
+    ⚠️ 位置是 **float 位模式**（handler 把它们直接当 `CreateItem` 的 a3/a4，
+    `CreateMapItem` 传的是 `(float)logic` 的位），不是整数。
     `CItem::OnObjectCreated` 把 24B ctx 拷到 player+124；`CItemClient` 用 ctx[0:2](u16)
     去 `CModelConfig(=map/mapitem.txt)::GetModelCon` 取模型 → 所以 **ctx[0:2] = mapitem.nModID**。
     """
@@ -603,8 +606,8 @@ def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> 
     b = bytearray()
     b += (int(item_id) & 0xFFFF).to_bytes(2, "little")
     b += bytes(ctx[:24]).ljust(24, b"\x00")
-    b += int(x).to_bytes(4, "little", signed=True)
-    b += int(y).to_bytes(4, "little", signed=True)
+    b += struct.pack("<f", float(x))
+    b += struct.pack("<f", float(y))
     return bytes(b)
 
 

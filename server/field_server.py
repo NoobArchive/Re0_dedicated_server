@@ -60,18 +60,33 @@ MANOR_GRID = bytes([0xFF]) * (MANOR_W * MANOR_H)
 
 
 def build_outer_items():
-    """map.txt(mapID1) 的外围物体：nModID → 区域中心(格)。经 AnswerJoinRoom 道具段下发。"""
-    outer = [
-        (6, 0.5, 4.0),      # map01.ams  顶部
-        (4, 0.5, 0.5),      # obj_03.ams 左上
-        (7, 0.5, 119.5),    # 左下
-        (8, 119.5, 119.5),  # 右下
-        (9, 119.5, 0.5),    # 右上
+    """map.txt 的外围 barrier：经 AnswerJoinRoom 道具段下发（与 CreateMapItem 同走 CreateItem）。
+    SItemContext 需要带区域矩形(nX1,nY1,nX2,nY2)+flag，CreateMapItem 里：
+      ctx[0:2]=nModID, ctx[4:20]=SBarrierInfo+8..(+4 个 int), ctx[21]=flag(nTongxing|nQuandi<<1)
+      位置 = GetLogicCenterOnPixel(nX3,nY3) = (nX3*16+8, nY3*16+8)
+    """
+    # mapID1 的 5 行：(nAreaTpye,nAreaParam,x1,y1,x2,y2,mod,x3,y3,tong,quan)
+    rows = [
+        (0, 0, 1, 0, 2, 1, 6, 1, 0, 0, 0),
+        (0, 0, 0, 0, 1, 1, 4, 0, 0, 0, 0),
+        (0, 0, 0, 119, 1, 120, 7, 0, 119, 0, 0),
+        (0, 0, 119, 119, 120, 120, 8, 119, 119, 0, 0),
+        (0, 0, 119, 0, 120, 1, 9, 119, 0, 0, 0),
     ]
     entries = bytearray()
-    for mod_id, cx, cy in outer:
-        entries += build_item_entry(mod_id, int(cx * 16), int(cy * 16))
-    return bytes(entries), len(outer)
+    oid = 100
+    for (_tp, _pp, x1, y1, x2, y2, mod, x3, y3, tong, quan) in rows:
+        ctx = bytearray(24)
+        ctx[0:2] = (mod & 0xFFFF).to_bytes(2, "little")
+        ctx[4:8] = int(x1).to_bytes(4, "little", signed=True)
+        ctx[8:12] = int(y1).to_bytes(4, "little", signed=True)
+        ctx[12:16] = int(x2).to_bytes(4, "little", signed=True)
+        ctx[16:20] = int(y2).to_bytes(4, "little", signed=True)
+        ctx[20] = 2
+        ctx[21] = (1 if tong else 0) | (2 if quan else 0)
+        entries += build_item_entry(oid, x3 * 16 + 8, y3 * 16 + 8, bytes(ctx))
+        oid += 1
+    return bytes(entries), len(rows)
 
 # ---------------- 服务端领地维护（权威） ----------------
 # 0xFF=空，否则 (manorIndex<<4)|color

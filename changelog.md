@@ -69,9 +69,16 @@
 ### 新发现 / TODO
 - **`ValidateResult +4`**：`==1` 表示"新角色"（触发改名/新手流程）。老存档必须发 0，只有新存档发 1
   （`build_validate_result(is_new=...)`）。
-- **道具段只能放"点物体"**：外围的**围栏 barrier**（`map.txt` 区域带矩形+`nDir`+`nTongxing`）用道具段复现不了，
-  所以纯服务端方案的场地边缘少了围栏。要完全一致，要么保留客户端 `CreateMapItem` 补丁，
-  要么继续找"服务端触发 `CreateMapItem`"的通道（目前没找到），或把 barrier 也想办法下发。
+- **外围场景已用纯服务端道具段完整复现**（未打补丁客户端实测：场地边缘有围栏+建筑+绿树）：
+  - `CreateMapItem(mapID)` 生成 barrier 走的也是 `CGameScene::CreateItem`（和道具段同一函数），
+    `SBarrierInfo`(32B) 来自 `CMapConfig::OnLoadedEnd` 解析的 `map/map.txt`：
+    `+0 u8 nAreaTpye, +4 i32 nAreaParam, +8/12/16/20 i32 nX1/nY1/nX2/nY2, +24 u16 nModID, +26/28 i16 nX3/nY3, +30 u8 flag`。
+  - 道具段每条：`u16 id, 24B SItemContext, float x, float y`。
+    `ctx[0:2]=nModID`（=`CModelConfig`/`mapitem.txt` 行），`ctx[4:20]={nX1,nY1,nX2,nY2}`，`ctx[21]=flag`。
+  - ⚠️ **位置是 float 位模式**（handler 直接把 8 字节当 `CreateItem` 的 a3/a4，
+    `CreateMapItem` 传的是 `(float)GetLogicCenterOnPixel(nX3,nY3)` 的位）。
+    之前发整数 → 位模式≈0 → 全堆到原点（左下角）。改成 `struct.pack("<f", ...)` 后位置正确。
+  - 见 `responses.build_item_entry` / `field_server.build_outer_items`。
 - **掉落拾取**：`CItemClient::OnCircle` 服务器模式下直接 return；需服务端跟踪掉落物对象ID+坐标，
   在收到 `C2F #2` 时判邻近 → 发 `#3 CF2C_NotifyPlayerDestroy(id, killer=0)` 移除 + 给奖励。
 - **死亡掉落+重生**：`/suicide` 无掉落、不能重生（需 `/ForceCloseField`）。`#3` 的 `killer!=0` 分支
