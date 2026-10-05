@@ -279,18 +279,21 @@ class FieldSession:
             tail = self.trail.pop()
             self.trail_set.discard(tail[1] * MANOR_W + tail[0])
             return ("unwind", tail)
-        # 3b) 交叉自己的轨迹 → 闭环
+        # 3b) 踩到自己轨迹：
+        #     - 靠近尾端（客户端 pos 滞后 → 服务端重复走位）→ 忽略，否则误判"交叉" → 长条领地/提前闭合
+        #     - 离尾端较远 → 真交叉 → 闭环
         if i in self.trail_set:
             idx = self.trail.index(cell)
-            loop = set(self.trail[idx:])
-            n, cells = _fill_enclosed(loop, self.manor_index, self.color)
-            for c in self.trail[idx + 1:]:
-                self.trail_set.discard(c[1] * MANOR_W + c[0])
-            del self.trail[idx + 1:]
-            if n:
-                log.info("conv=%08x FILL(cross) +%d cells, score=%d", self.conv, n,
-                         territory_score(self.manor_index))
-                return ("fill", cells)
+            if idx < len(self.trail) - 4:
+                loop = {c[1] * MANOR_W + c[0] for c in self.trail[idx:]}
+                n, cells = _fill_enclosed(loop, self.manor_index, self.color)
+                for c in self.trail[idx + 1:]:
+                    self.trail_set.discard(c[1] * MANOR_W + c[0])
+                del self.trail[idx + 1:]
+                if n:
+                    log.info("conv=%08x FILL(cross) +%d cells, score=%d", self.conv, n,
+                             territory_score(self.manor_index))
+                    return ("fill", cells)
             return None
         # 3c) 正常前进 → 加尾
         self.trail.append(cell)
