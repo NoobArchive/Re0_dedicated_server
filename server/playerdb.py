@@ -139,9 +139,10 @@ def make_rich_character(account: str, nickname: str = "Painter") -> bytearray:
         set_u16(buf, 8557 + 28 + i * 5 + 2, 1)
         buf[8557 + 28 + i * 5 + 4] = 1
     # CFirstEvent (block1 @893) 位掩码：
-    #   bit1=PlayGame, bit2=GetLimitModeOpenPrize(宝箱), bit3=GetTeamModeOpenPrize(技能/赛事, CouldUseSkill)
+    #   bit0=FirstRename(不弹服务器本免费改名), bit1=PlayGame,
+    #   bit2=GetLimitModeOpenPrize(宝箱), bit3=GetTeamModeOpenPrize(技能/赛事, CouldUseSkill)
     _set_count(buf, 893, 1)
-    set_u32(buf, 893 + 28, (1 << 1) | (1 << 2) | (1 << 3))
+    set_u32(buf, 893 + 28, (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3))
     return buf
 
 

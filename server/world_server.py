@@ -154,14 +154,15 @@ def build_on_world_connect() -> bytes:
     return encode_frame(make_packet(W2C_ON_WORLD_CONNECT, body))
 
 
-def build_validate_result(account: str, account_id: int, save: bytearray | None = None) -> bytes:
+def build_validate_result(account: str, account_id: int, save: bytearray | None = None,
+                          is_new: bool = False) -> bytes:
     now_ms = int(time.time() * 1000)
     player_db = compress_initial_sync(save if save is not None else make_rich_character(account))
 
     b = Buf()
     b.u16(W2C_VALIDATE_RESULT)
     b.u16(SERVER_ID)          # +2  serverID
-    b.u16(1)                  # +4  flag==1 -> 允许 SyncServerTime
+    b.u16(1 if is_new else 0) # +4  ==1 表示"新角色"（客户端据此弹改名/新手流程）；老角色必须发 0
     b.u32(0)                  # +6  unknown
     b.u32(0)                  # +10 zoneTime (i32)
     b.u64(now_ms)             # +14 serverNatureTime(ms)  ★客户端 SetNatureTime 读的是 +14 的 u64
@@ -245,11 +246,12 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 account = parse_validate_account(payload)
                 log.info("CValidateClient account=%r (%d bytes)", account, len(body))
                 save = SAVES.get(account)
+                is_new = save is None
                 if save is None:
                     save = make_rich_character(account)
                     SAVES[account] = save
                 write_field_contex(account_id, save)
-                writer.write(build_validate_result(account, account_id, save))
+                writer.write(build_validate_result(account, account_id, save, is_new=is_new))
                 writer.write(build_notify_game_switch(GAME_SWITCH))
                 writer.write(build_notify_friend_init_data())
                 await writer.drain()
