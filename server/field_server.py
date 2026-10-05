@@ -242,6 +242,7 @@ class FieldSession:
         self.trail_set: set[int] = set()
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
+        self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -469,8 +470,14 @@ class FieldSession:
         return out
 
     def broadcast_score(self):
-        """所有队伍都上榜（含 AI/占位）：objectID 1..3 ↔ manor_index 0..2。"""
-        entries = [(i + 1, territory_score(i)) for i in range(len(TEAM_SPAWNS))]
+        """排行榜：己方用**客户端上报的真实分数**，AI 队伍用服务端领土（出局则 0）。"""
+        entries = []
+        for i in range(len(TEAM_SPAWNS)):
+            if i == 0:
+                sc = self.client_score if self.client_score else territory_score(0)
+            else:
+                sc = 0 if (i + 1) in AI_DEAD else territory_score(i)
+            entries.append((i + 1, sc))
         self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
                        exclude_self=False)
 
@@ -669,6 +676,10 @@ class FieldSession:
                     log.info("conv=%08x C2F #7 ENEMYOUT oid=%d dead=%s", self.conv, oid, sorted(AI_DEAD))
                     if {2, 3} <= AI_DEAD and not self.finished:
                         self._finish_match(2)
+            elif b"@SCORE" in payload:
+                mm = re.search(rb"@SCORE\s+(\d+)", payload)
+                if mm:
+                    self.client_score = int(mm.group(1))
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
