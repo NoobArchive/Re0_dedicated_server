@@ -247,8 +247,28 @@ class FieldSession:
         self.trail_set.clear()
         return ("hit", 0)
 
+    def send_field_many(self, payloads, chunk: int = 48):
+        """把多条 F2C 载荷合批进一个 KCP 消息（每帧 `[BE16 len][payload]`）。
+
+        客户端 `CGameConnToField::OnShellMsg` 返回消费长度、外层按帧循环，
+        所以一个 KCP 消息里放多帧合法。用来把 `#17` 逐格突发合并，避免顶爆客户端 ping 延迟
+        （`CGameConnToField::OnTick` 在 `GetPingDelay >= FieldReconnectTime` 时会 `FieldReconnecting`）。
+        chunk≈48 → 48*18+48*2≈960B，控制在 MTU 1023 内。
+        """
+        frames = bytearray()
+        n = 0
+        for p in payloads:
+            frames += struct.pack(">H", len(p)) + p
+            n += 1
+            if n >= chunk:
+                self.kcp.send_now(bytes(frames), now_ms())
+                frames = bytearray()
+                n = 0
+        if n:
+            self.kcp.send_now(bytes(frames), now_ms())
+
     def send_manor_fill(self, cells):
-        """把服务端算出的新增领地格子用 F2C #17 逐格下发（本机 + 其他人）。
+        """把服务端算出的新增领地格子用 F2C #17 逐格下发（本机 + 其他人），合批发送。
 
         客户端 `#17` → `CGameScene::AddManor(id,pos,size,_,color)` → `CManor::Init`，
         `size=16` 正好填 1 格。manorID 复用已有 manor，即扩展同一块领地。
@@ -256,11 +276,13 @@ class FieldSession:
         if not cells:
             return
         cells = cells[:MANOR_FILL_MAX]
-        for (cx, cy) in cells:
-            self.send_field(build_notify_manor_create(self.manor_id, (cx, cy), self.color))
-        for (cx, cy) in cells:
-            self.broadcast(build_notify_manor_create(self.manor_id, (cx, cy), self.color),
-                           exclude_self=True)
+        msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color)
+                for (cx, cy) in cells]
+        self.send_field_many(msgs)
+        for sess in list(SESSIONS.values()):
+            if sess is self or not sess.joined:
+                continue
+            sess.send_field_many(msgs)
 
     def broadcast_score(self):
         entries = [(s.object_id, territory_score(s.manor_index))
