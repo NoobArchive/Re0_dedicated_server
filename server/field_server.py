@@ -34,7 +34,7 @@ log = logging.getLogger("field")
 # 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
 MANOR_W = 120
 MANOR_H = 120
-MANOR_FILL_MAX = 512      # 单次闭环最多下发的 #17 格数（防刷屏）
+MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -290,8 +290,8 @@ class FieldSession:
         if not cells:
             return
         cells = cells[:MANOR_FILL_MAX]
-        msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color)
-                for (cx, cy) in cells]
+        msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
+                for (cx, cy, side) in FieldSession._squares_for(cells)]
         self.outbox.extend(msgs)
         for sess in list(SESSIONS.values()):
             if sess is self or not sess.joined:
@@ -306,6 +306,33 @@ class FieldSession:
         chunk = self.outbox[:n]
         del self.outbox[:n]
         self.send_field_many(chunk)
+
+    def _squares_for(cells):
+        """把格子集合贪心分解成若干正方形 `(cx, cy, side)`（`CManor::Init` 只能填正方形）。"""
+        remaining = set(cells)
+        out = []
+        while remaining:
+            y0 = min(y for (_, y) in remaining)
+            x0 = min(x for (x, yy) in remaining if yy == y0)
+            s = 1
+            while True:
+                nxt = s + 1
+                ok = True
+                for yy in range(y0, y0 + nxt):
+                    for xx in range(x0, x0 + nxt):
+                        if (xx, yy) not in remaining:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+                if not ok:
+                    break
+                s = nxt
+            for yy in range(y0, y0 + s):
+                for xx in range(x0, x0 + s):
+                    remaining.discard((xx, yy))
+            out.append((x0 + (s >> 1), y0 + (s >> 1), s))
+        return out
 
     def broadcast_score(self):
         """所有队伍都上榜（含 AI/占位）：objectID 1..3 ↔ manor_index 0..2。"""
