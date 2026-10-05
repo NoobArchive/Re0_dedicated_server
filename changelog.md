@@ -10,6 +10,20 @@
 
 ## 2026-10-05
 
+### Field：排行榜全队上榜 + 断线重连分析 — `47e7b01`
+- **排行榜**：原来只列 `joined` 会话 → 其他队伍显示 0。改为对 `manor_index 0..2` 全量发 `#14`（objectID 1..3）。
+- **断线重连根因链**（客户端 `CGameConnToField::OnTick` 0x388b14）：
+  `GetPingDelay(this) >= CSnakeConstant+260`（配置 `FieldReconnectTime`）→ `Field Reconnecting`。
+  - `CPrtConnection::GetPingDelay`：等待心跳回复时 = `now - pingSendTime`，**会一直涨**。
+  - 心跳：`SendHeartBeatMsg` 发 1 字节 **`0xFE`**；`OnNetMsg<HeartbeatMsg>` 收到 `0xFE` 回 1 字节 **`0xFF`**；
+    `OnNetMsg<HeartbeatReply>` 收到 `0xFF` 才清等待态。**等待态下不再发下一次心跳**（`+31` 不涨）。
+- **重连走独立连接**：`CGameReconnToField::OnConnected` 一连上就发 1 字节 shell **`#9` CheckConnect**；
+  `OnShellMsg` 若新连接 ping 更优 → `BindConnection` 交换 + `CPlayerClient::DisableSendMsg(true)`，再 `ForceClose`。
+- **现象**：服务端只在 `fe000109`（客户端重连时把 `0xFE` 和 `#9` 打在一个 KCP 包里）见过 10 次 `0xFE`，
+  **没有独立 `0xFE`** → 说明客户端"第一次心跳没被应答"后卡在等待态，ping 单调上涨 → 重连循环；
+  而重连未被正确接上 → 只能 `/ForceCloseField` 重进（重进会新建连接、重置 ping 态，暂时缓解）。
+- 待办：① 定位为什么首个 `0xFE` 没被应到（服务端收到/回应链）；② 正确实现重连 `#9` → 应答，让重连能自愈。
+
 ### Field：服务端闭环填充 → 下发客户端（F2C #17）— `ee15ccb`
 - **`#17 CF2C_NotifyManorCreate` 参数核对完成**（handler 0x3883a4 → `CGameScene::AddManor` 0x338fec，18 字节）：
   `[u8 17][u32 manorID][i16 x][i16 y][u32 sizePixels][u32 unitValue][u8 color]`。
