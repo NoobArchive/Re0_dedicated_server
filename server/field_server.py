@@ -538,7 +538,8 @@ class FieldSession:
             grid, manor_entries = build_initial_manors()
             item_entries, item_n = build_outer_items()
             succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
-                                                      field10=0, manor_count=len(TEAM_SPAWNS),
+                                                      field10=MATCH_LIMIT_MS,
+                                                      manor_count=len(TEAM_SPAWNS),
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
             self.account = account
