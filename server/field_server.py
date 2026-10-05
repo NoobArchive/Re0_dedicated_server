@@ -285,11 +285,10 @@ class FieldSession:
             sess.send_field_many(msgs)
 
     def broadcast_score(self):
-        entries = [(s.object_id, territory_score(s.manor_index))
-                   for s in list(SESSIONS.values()) if s.joined]
-        if entries:
-            self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
-                           exclude_self=False)
+        """所有队伍都上榜（含 AI/占位）：objectID 1..3 ↔ manor_index 0..2。"""
+        entries = [(i + 1, territory_score(i)) for i in range(len(TEAM_SPAWNS))]
+        self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
+                       exclude_self=False)
 
     def _output(self, seg: bytes):
         n = len(seg)
