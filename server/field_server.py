@@ -553,6 +553,9 @@ class FieldSession:
         msg_id = payload[0]
         body = payload[1:]
         if msg_id == C2F_CHECK_CONNECT:
+            # 客户端(重)连接 = 新一局：解除"结算后停止发送"的封印，否则 #18 会被跳过 → 永远进不去
+            self.finished = False
+            self.joined = False
             log.info("C2F #9 CheckConnect")
             self.send_field(bytes([F2C_CHECK_CONNECT_REPLY]))
         elif msg_id == C2F_QUERY_JOIN_ROOM:
