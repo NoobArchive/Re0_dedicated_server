@@ -23,6 +23,7 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
                         build_notify_set_rhythm_value, build_notify_manor_create,
+                        build_notify_player_kill,
                         build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE)
 
@@ -94,11 +95,13 @@ def build_outer_items():
 # 0xFF=空，否则 (manorIndex<<4)|color
 TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
 TEAM_HALF = 6
+AI_DEAD: set[int] = set()     # 已被击杀的占位 AI（teamIndex 1/2）
 
 
 def territory_reset():
     global TERRITORY
     TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    AI_DEAD.clear()
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
         for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
@@ -314,6 +317,21 @@ class FieldSession:
         if n:
             self.kcp.send_now(bytes(frames), now_ms())
 
+    def check_ai_kills(self, cells):
+        """捕获的格子里若有占位 AI 的位置 → 发 `#15 NotifyPlayerKill`（killer=本机）。
+
+        客户端 `#15` → `scene->vtable+256(playerID)`，触发击杀提示/音效。
+        """
+        cs = set(cells)
+        for idx in (1, 2):
+            if idx in AI_DEAD or TEAM_SPAWNS[idx] not in cs:
+                continue
+            AI_DEAD.add(idx)
+            msg = build_notify_player_kill(self.object_id)
+            self.send_field(msg)
+            self.broadcast(msg, exclude_self=True)
+            log.info("conv=%08x AI kill: teamIndex=%d by objectID=%d", self.conv, idx, self.object_id)
+
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
 
@@ -525,6 +543,7 @@ class FieldSession:
                     if res and res[0] == "fill":
                         # 服务端算出的新增领地 → 正方形 #17 下发（本机绘制 + 其他人同步）
                         self.send_manor_fill(res[1])
+                        self.check_ai_kills(res[1])
                         self.broadcast_score()
                     # 广播给其他人（不含自己：director 不吃 F2C #4，发给自己会瞬移）
                     self.broadcast(build_notify_player_move_to(self.object_id,

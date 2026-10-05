@@ -620,6 +620,14 @@ def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> 
     return bytes(b)
 
 
+def build_notify_player_kill(object_id: int) -> bytes:
+    """CF2C_NotifyPlayerKill（Field 原生 #15，8 字节）：+1 u16（killer objectID）。
+
+    handler → `scene->vtable+256(u16)`（击杀提示/音效）。**颜色/文本由客户端本地决定。**
+    """
+    return bytes([15]) + (int(object_id) & 0xFFFF).to_bytes(2, "little") + b"\x00" * 5
+
+
 def build_notify_create_golds(objects) -> bytes:
     """
     CF2C_NotifyCreateGolds（Field 原生 #8）：服务端创建掉落物。
