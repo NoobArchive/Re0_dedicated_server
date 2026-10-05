@@ -522,7 +522,7 @@ def main():
     # **并丢弃已入队的数据报**。一旦往一个已关闭的客户端端口发过包，就会开始丢客户端的数据报
     # → "服务端无响应/ping 上天"。必须关掉这个行为（SIO_UDP_CONNRESET）。
     try:
-        sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        sock.ioctl(getattr(socket, "SIO_UDP_CONNRESET", 0x9800000C), False)
         log.info("SIO_UDP_CONNRESET disabled (ignore ICMP port-unreachable)")
     except (AttributeError, OSError) as e:
         log.info("SIO_UDP_CONNRESET not applied: %s", e)
