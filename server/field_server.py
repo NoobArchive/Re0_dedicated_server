@@ -1,0 +1,430 @@
+"""
+粉刷匠大作战 Field（实时对战）服务器 —— UDP + KCP。
+
+传输：UDP 数据报 = 2 字节传输头 `[ (kcp_len>>8)+4 , kcp_len&0xFF ]` + KCP 段（见 sub_32A1E0）。
+KCP 段由 server/kcp.py 处理。
+
+协议见 docs/field-protocol.md：
+  C2F #9 CheckConnect -> F2C #18 CheckConnectReply
+  C2F #0 QueryJoinRoom(account, key, enableAI, headIcon) -> native F2C #1 AnswerJoinRoomSucceed
+
+用法：
+    python -m server.field_server --host 0.0.0.0 --port 15063
+"""
+from __future__ import annotations
+import argparse
+import logging
+import struct
+import time
+from pathlib import Path
+
+from .kcp import Kcp
+from .responses import (build_answer_join_room_succeed, build_notify_player_create,
+                        build_notify_observed_player, build_notify_player_data,
+                        build_notify_sys_score, build_notify_create_golds,
+                        build_item_entry,
+                        build_notify_player_move_to, build_notify_player_stop, SPC_SIZE)
+
+# 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
+SEND_OBSERVED = False
+
+log = logging.getLogger("field")
+
+# 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
+MANOR_W = 120
+MANOR_H = 120
+# 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
+TEAM_COLORS = [1, 3, 7]
+TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
+
+
+def build_initial_manors(half: int = 6):
+    """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。"""
+    grid = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
+        color = TEAM_COLORS[idx]
+        for y in range(max(0, cy - half), min(MANOR_H, cy + half + 1)):
+            base = y * MANOR_W
+            for x in range(max(0, cx - half), min(MANOR_W, cx + half + 1)):
+                grid[base + x] = ((idx & 0x0F) << 4) | (color & 0x0F)
+    entries = bytearray()
+    for idx, _ in enumerate(TEAM_SPAWNS):
+        entries += (idx + 1).to_bytes(4, "little")   # manorID
+        entries += bytes([TEAM_COLORS[idx]])          # color
+        entries += bytes([0])                         # playerCount
+        entries += bytes([0])                         # lineCount
+    return bytes(grid), bytes(entries)
+
+
+MANOR_GRID = bytes([0xFF]) * (MANOR_W * MANOR_H)
+
+
+def build_outer_items():
+    """map.txt(mapID1) 的外围物体：nModID → 区域中心(格)。经 AnswerJoinRoom 道具段下发。"""
+    outer = [
+        (6, 0.5, 4.0),      # map01.ams  顶部
+        (4, 0.5, 0.5),      # obj_03.ams 左上
+        (7, 0.5, 119.5),    # 左下
+        (8, 119.5, 119.5),  # 右下
+        (9, 119.5, 0.5),    # 右上
+    ]
+    entries = bytearray()
+    for mod_id, cx, cy in outer:
+        entries += build_item_entry(mod_id, int(cx * 16), int(cy * 16))
+    return bytes(entries), len(outer)
+
+# ---------------- 服务端领地维护（权威） ----------------
+# 0xFF=空，否则 (manorIndex<<4)|color
+TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+TEAM_HALF = 6
+
+
+def territory_reset():
+    global TERRITORY
+    TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
+        mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
+        for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
+            base = y * MANOR_W
+            for x in range(max(0, cx - TEAM_HALF), min(MANOR_W, cx + TEAM_HALF + 1)):
+                TERRITORY[base + x] = mark
+
+
+def territory_score(manor_index: int) -> int:
+    n = 0
+    for v in TERRITORY:
+        if v != 0xFF and (v >> 4) == manor_index:
+            n += 1
+    return n
+
+
+def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
+    """把 trail 当墙，从边界 flood fill，未到达的空格 + trail 归本队。返回新增格数。"""
+    from collections import deque
+    W, H = MANOR_W, MANOR_H
+    trail = set(trail_cells)
+    seen = bytearray(W * H)
+    dq = deque()
+    for x in range(W):
+        for y in (0, H - 1):
+            i = y * W + x
+            if TERRITORY[i] == 0xFF and not seen[i]:
+                seen[i] = 1
+                dq.append(i)
+    for y in range(H):
+        for x in (0, W - 1):
+            i = y * W + x
+            if TERRITORY[i] == 0xFF and not seen[i]:
+                seen[i] = 1
+                dq.append(i)
+    while dq:
+        i = dq.popleft()
+        x, y = i % W, i // W
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= nx < W and 0 <= ny < H:
+                j = ny * W + nx
+                if not seen[j] and TERRITORY[j] == 0xFF and j not in trail:
+                    seen[j] = 1
+                    dq.append(j)
+    mark = ((manor_index & 0x0F) << 4) | (color & 0x0F)
+    added = 0
+    for i in range(W * H):
+        if TERRITORY[i] == 0xFF and not seen[i]:
+            TERRITORY[i] = mark
+            added += 1
+    for i in trail:
+        if TERRITORY[i] == 0xFF:
+            TERRITORY[i] = mark
+            added += 1
+    return added
+
+# World 落盘的玩家 SPlayerContex（saves/<accountID>.ctx）
+SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
+
+
+def load_field_contex(account: int) -> bytes:
+    try:
+        p = SAVE_DIR / f"{account}.ctx"
+        if p.is_file():
+            data = p.read_bytes()
+            if len(data) >= SPC_SIZE:
+                return data[:SPC_SIZE]
+    except OSError:
+        pass
+    return b""
+
+# 所有活动会话（用于广播移动）
+SESSIONS: dict[int, "FieldSession"] = {}
+
+# C2F（1 字节 ID）
+C2F_QUERY_JOIN_ROOM = 0
+C2F_NATIVE_MOVE_TO = 2      # CPlayerClient::SendMoveToMsg（15 字节）
+C2F_EXIT_ROOM = 5
+C2F_SEND_SCRIPTED_CMD = 7
+C2F_CHECK_CONNECT = 9
+# F2C
+F2C_CHECK_CONNECT_REPLY = 18
+F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000) & 0xFFFFFFFF
+
+
+class FieldSession:
+    def __init__(self, conv: int, addr, sock):
+        self.conv = conv
+        self.addr = addr
+        self.sock = sock
+        self.kcp = Kcp(conv, self._output)
+        self.kcp.set_nodelay(1, 10, 2, 1)
+        self.kcp.setmtu(1023)
+        self.kcp.wndsize(128, 128)
+        self.joined = False
+        self.object_id = 1
+        self.account = 0
+        self.last_px = (80, 80)
+        self.manor_index = 0
+        self.color = TEAM_COLORS[0]
+        self.trail: list[tuple[int, int]] = []
+        self.trail_set: set[int] = set()
+        self.last_seen_ms = 0
+        SESSIONS[conv] = self
+
+    def broadcast(self, payload: bytes, exclude_self: bool = True):
+        """把 F2C 载荷发给除自己外的所有已进房会话。"""
+        framed = struct.pack(">H", len(payload)) + payload
+        for sess in list(SESSIONS.values()):
+            if exclude_self and sess is self:
+                continue
+            if sess.joined:
+                sess.kcp.send_now(framed, now_ms())
+
+    def advance(self, cell):
+        """服务端领地维护：走一格。撞自己领地 → 消除填充；撞别人 → 清 trail。"""
+        x, y = cell
+        if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
+            return None
+        i = y * MANOR_W + x
+        v = TERRITORY[i]
+        if v == 0xFF:
+            if i not in self.trail_set:
+                self.trail.append(cell)
+                self.trail_set.add(i)
+            return None
+        if (v >> 4) == self.manor_index:
+            n = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+            self.trail.clear()
+            self.trail_set.clear()
+            if n:
+                log.info("conv=%08x FILL +%d cells, score=%d", self.conv, n,
+                         territory_score(self.manor_index))
+            return ("fill", n)
+        self.trail.clear()
+        self.trail_set.clear()
+        return ("hit", 0)
+
+    def broadcast_score(self):
+        entries = [(s.object_id, territory_score(s.manor_index))
+                   for s in list(SESSIONS.values()) if s.joined]
+        if entries:
+            self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
+                           exclude_self=False)
+
+    def _output(self, seg: bytes):
+        n = len(seg)
+        hdr = bytes([((n >> 8) + 4) & 0xFF, n & 0xFF])
+        try:
+            self.sock.sendto(hdr + seg, self.addr)
+        except OSError:
+            pass
+
+    def send_field(self, payload: bytes):
+        """payload = [1字节 field msgID][body]，包一层 BE16 长度后交给 KCP。"""
+        framed = struct.pack(">H", len(payload)) + payload
+        self.kcp.send_now(framed, now_ms())
+
+    def send_raw(self, data: bytes):
+        """原始字节直接进 KCP 流（如心跳回应 0xFF）。"""
+        self.kcp.send_now(data, now_ms())
+
+    def on_datagram(self, addr, data: bytes):
+        self.addr = addr
+        if len(data) < 2:
+            return
+        chan = data[0]
+        if chan >= 4:                        # KCP 通道
+            n = data[1] | ((chan - 4) << 8)
+            seg = data[2:2 + n]
+            # 客户端重连：同 conv、新 KCP（sn 从 0 开始）。旧 rcv_nxt 会把新握手当重复包丢弃 → 重置。
+            # 仅在明显空闲后（>1.5s）才判定为重连，避免把重传当重连造成死循环。
+            now = now_ms()
+            if len(seg) >= 24 and seg[4] == 81:   # IKCP_CMD_PUSH
+                sn = struct.unpack_from("<I", seg, 12)[0]
+                if sn == 0 and self.kcp.rcv_nxt != 0 and (now - self.last_seen_ms) > 1500:
+                    log.info("conv=%08x client reconnected (sn=0) -> KCP reset", self.conv)
+                    self.kcp.reset()
+                    self.joined = False
+            self.last_seen_ms = now
+            self.kcp.input(seg)
+        else:                                # 裸 shell 帧（理论不走这里）
+            log.info("plain datagram chan=%d data=%s", chan, data[:24].hex())
+            self._handle_plain(data[2:])
+        self.kcp.update(now_ms())
+        out = self.kcp.recv_data
+        if out:
+            self.kcp.recv_data = []
+            for d in out:
+                self._handle_kcp_message(d)
+
+    def _handle_plain(self, data: bytes):
+        # 期望 [BE16 len][payload]
+        if len(data) >= 2:
+            ln = struct.unpack_from(">H", data, 0)[0]
+            self._handle_field_payload(data[2:2 + ln])
+
+    def _handle_kcp_message(self, d: bytes):
+        # KCP 消息里可能先跟一个心跳字节 0xFE，其后是若干 [BE16 len][payload]
+        if len(d) > 1 and (0xFE in d or len(d) <= 4):
+            log.info("KCP payload %s", d.hex())
+        i = 0
+        while i < len(d):
+            if d[i] == 0xFE:
+                self.send_raw(bytes([0xFF]))   # 心跳回应
+                i += 1
+                continue
+            if i + 2 > len(d):
+                break
+            ln = struct.unpack_from(">H", d, i)[0]
+            if i + 2 + ln > len(d):
+                self._handle_field_payload(d[i:])
+                break
+            self._handle_field_payload(d[i + 2:i + 2 + ln])
+            i += 2 + ln
+
+    def _handle_field_payload(self, payload: bytes):
+        if not payload:
+            return
+        msg_id = payload[0]
+        body = payload[1:]
+        if msg_id == C2F_CHECK_CONNECT:
+            log.info("C2F #9 CheckConnect")
+            self.send_field(bytes([F2C_CHECK_CONNECT_REPLY]))
+        elif msg_id == C2F_QUERY_JOIN_ROOM:
+            account = int.from_bytes(body[0:8], "little") if len(body) >= 8 else 0
+            key_low = int.from_bytes(body[8:12], "little") if len(body) >= 12 else 0
+            key_high = int.from_bytes(body[12:16], "little") if len(body) >= 16 else 0
+            log.info("C2F #0 QueryJoinRoom account=%d key=%08x%08x", account, key_high, key_low)
+            grid, manor_entries = build_initial_manors()
+            item_entries, item_n = build_outer_items()
+            succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
+                                                      field10=0, manor_count=len(TEAM_SPAWNS),
+                                                      manor_grid=grid, extra=manor_entries,
+                                                      item_count=item_n, item_entries=item_entries)
+            self.account = account
+            self.send_field(succeed)
+            # 本机玩家（id=1）：出生在自己队伍(0)的出生点；优先用 World 落盘的 SPlayerContex
+            self.last_px = TEAM_SPAWNS[0]
+            ctx = load_field_contex(account)
+            equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
+            self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
+                                                       name="Painter", account_id=account,
+                                                       team_id=1, equip_id=equip,
+                                                       player_data=ctx))
+            # 占位队友（id=2/3，AI，account=0，分别放到队伍1/2的出生点，验证三队名牌）
+            self.send_field(build_notify_player_create(object_id=2, pos=TEAM_SPAWNS[1],
+                                                       name="TeamAI_1", account_id=0,
+                                                       team_id=2, equip_id=2))
+            self.send_field(build_notify_player_create(object_id=3, pos=TEAM_SPAWNS[2],
+                                                       name="TeamAI_2", account_id=0,
+                                                       team_id=3, equip_id=3))
+            # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
+            self.send_field(build_notify_player_data(object_id=1, equip_id=equip))
+            # 测试服务端掉落物（#8 CreateGolds）：在本机出生点放几个金币
+            bx = TEAM_SPAWNS[0][0] * 16 + 8
+            by = TEAM_SPAWNS[0][1] * 16 + 8
+            self.send_field(build_notify_create_golds(
+                [(0, bx + 8, by + 8), (0, bx + 24, by + 8), (0, bx + 8, by + 24)]))
+            log.info("-> F2C #8 NotifyCreateGolds x3 @ (%d,%d)", bx, by)
+            # 说明：#22 NotifyObservedPlayer 是“观战”消息，会打开观战 UI，这里不发。
+            if SEND_OBSERVED:
+                self.send_field(build_notify_observed_player(account))
+            self.object_id = 1
+            self.manor_index = 0
+            self.color = TEAM_COLORS[0]
+            self.joined = True
+            territory_reset()
+            self.broadcast_score()
+            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 local+teammate + #11 PlayerData(equip=%d)",
+                     len(succeed), equip)
+        elif msg_id == C2F_NATIVE_MOVE_TO:
+            if len(body) >= 8:
+                fx16 = int.from_bytes(body[0:2], "little")
+                fy16 = int.from_bytes(body[2:4], "little")
+                tx16 = int.from_bytes(body[4:6], "little")
+                ty16 = int.from_bytes(body[6:8], "little")
+                fc = ((fx16 >> 4) & 0xFF, (fy16 >> 4) & 0xFF)
+                tc = ((tx16 >> 4) & 0xFF, (ty16 >> 4) & 0xFF)
+                # TODO: C2F #2 字段语义未完全确认（3/4 字段不是目标格）→ 暂不广播/不步进，
+                # 否则会把角色瞬移很远并导致 KCP 拥塞断连。仅记录待研究。
+                log.info("C2F #2 MoveTo %s f16=%04x,%04x t16=%04x,%04x (fc=%s tc=%s)",
+                         payload[:15].hex(), fx16, fy16, tx16, ty16, fc, tc)
+                self.last_px = fc
+            else:
+                log.info("C2F #2 MoveTo short payload=%s", payload.hex())
+        else:
+            log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
+
+
+def main():
+    import socket
+    ap = argparse.ArgumentParser(description="粉刷匠大作战 Field 服务器（UDP+KCP）")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=15063)
+    ap.add_argument("--log", default="INFO")
+    args = ap.parse_args()
+    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((args.host, args.port))
+    log.info("Field server (UDP+KCP) listening on udp %s:%d", args.host, args.port)
+
+    SESSIONS.clear()
+    sock.settimeout(1.0)
+    last_bc = 0
+    while True:
+        try:
+            data, addr = sock.recvfrom(65535)
+        except socket.timeout:
+            # 定期驱动 KCP + 广播排行榜（兼作保活，避免客户端长时间收不到数据而判掉线）
+            now = now_ms()
+            for sess in list(SESSIONS.values()):
+                if sess.joined:
+                    sess.kcp.update(now)
+            if now - last_bc >= 1000:
+                last_bc = now
+                first = next((s for s in SESSIONS.values() if s.joined), None)
+                if first is not None:
+                    first.broadcast_score()
+            continue
+        except OSError as e:
+            # Windows UDP 在收到 ICMP port-unreachable 后会抛 ConnectionResetError(10054)
+            log.warning("recvfrom error: %s", e)
+            continue
+        try:
+            # conv = 传输头后 KCP 段前 4 字节
+            if len(data) >= 6 and data[0] >= 4:
+                conv = struct.unpack_from("<I", data, 2)[0]
+            else:
+                conv = 0
+            sess = SESSIONS.get(conv)
+            if sess is None:
+                sess = FieldSession(conv, addr, sock)
+                log.info("new session conv=%08x from %s", conv, addr)
+            sess.on_datagram(addr, data)
+        except Exception as e:  # noqa: BLE001
+            log.exception("handle error: %s", e)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,578 @@
+"""
+粉刷匠大作战 World 主服务器（最小骨架）。
+
+实现内容：
+  * 连接建立后主动下发 Lua #68 COnWorldConnect（空公告）
+  * 收到 Lua #0 CValidateClient 后回 Native #0 CW2C_ValidateResult
+    （服务器时间 + accountID + zlib 压缩的 CPlayerDB）
+  * 周期性下发 Native #76 CW2C_SyncServerTime
+  * 处理 Gamma 心跳 0xFE -> 0xFF
+  * 其余消息打印记录，暂不回复
+
+用法：
+    python -m server.world_server --host 0.0.0.0 --port 15062
+"""
+from __future__ import annotations
+import argparse
+import asyncio
+import logging
+import os
+import time
+from pathlib import Path
+
+from .protocol import (
+    Buf, encode_frame, make_packet, read_frame,
+    HEARTBEAT_REQ, HEARTBEAT_RPL,
+    W2C_ON_WORLD_CONNECT, W2C_VALIDATE_RESULT, W2C_SYNC_SERVER_TIME,
+    C2W_VALIDATE_CLIENT, C2W_NAMES,
+    C2W_QUERY_PLAYER_BASE_DATA, C2W_GET_ALL_RECORD_NEW,
+    C2W_QUERY_RAINBOW_GOLD, C2W_CHECK_ENTER_ROOM, C2W_DECLARATION,
+    C2W_QUERY_ACTIVITY, C2W_CREATE_TEAM, C2W_JOIN_TEAM, C2W_LEAVE_TEAM,
+    C2W_START_MATCH_TEAM, C2W_STOP_MATCH_TEAM, C2W_JOIN_GAME,
+    C2W_USING_SKIN, C2W_BUY_SKIN, C2W_ALTER_SIGNATURE, C2W_FUSION,
+    C2W_UNLOCK_TREASURE_BOX, C2W_ACCELERATE_TREASURE_BOX,
+    C2W_COULD_OPEN_TREASURE_BOX, C2W_OPEN_TREASURE_BOX,
+    C2W_UPGRADE_SKILL, C2W_DELOCK_SKILL,
+    C2W_RENAME, C2W_CHANGE_HEAD_ICON, C2W_USE_RHYTHM_NOTICE_BAR,
+    C2W_USE_BATTLE_FACE, C2W_ALTER_PLAYER_INFO, C2W_ALTER_FIRST_EVENT,
+    C2W_UPLOAD_PICTURE, C2W_DELETE_PICTURE, C2W_QUERY_PICTURE_DATA,
+    C2W_QUERY_FOLLOWEES_RANK, C2W_QUERY_WORLD_RECORD, C2W_QUERY_WORLD_MAX_RECORD,
+    C2W_ALTER_USE_SKILL, C2W_ALTER_PASSIVE_SKILL,
+)
+from .playerdb import compress_initial_sync, make_rich_character
+from .responses import (
+    build_answer_get_all_record_new, build_answer_query_player_base_data,
+    build_answer_rainbow_gold, build_answer_check_enter_room,
+    build_answer_declaration, build_answer_sign_in_activity_state,
+    build_answer_roll_activity_state,
+    build_team_result, build_sync_team_info, build_answer_start_match_team,
+    build_answer_stop_match_team, build_answer_join_game,
+    build_notify_property_changed, build_notify_game_switch,
+    build_answer_buy_skin, build_answer_fusion, build_notify_delock_result,
+    build_notify_upgrade_skill_result, build_answer_unlock_treasure_box,
+    build_answer_accelerate_treasure_box, build_get_fragment,
+    build_answer_modify_char_name, build_field_info, build_answer_change_head_icon,
+    build_answer_upload_jpg_image, build_answer_delete_picture, build_answer_picture_data,
+    build_answer_followees_rank, build_answer_world_record, build_answer_world_max_record,
+    build_notify_friend_init_data,
+    DEFAULT_NICKNAME,
+)
+
+log = logging.getLogger("world")
+
+SERVER_ID = 1
+DEFAULT_ACCOUNT_ID = 1000000001  # 10 位，客户端会补零显示
+SYNC_INTERVAL = 5.0  # 秒
+SAVES: dict[str, bytearray] = {}   # account -> CPlayerDB 缓冲（会话内持久）
+PICTURES: dict[str, dict[int, bytes]] = {}   # account -> {pictureType: jpg bytes}
+SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
+GAME_SWITCH = 0xFFFFFFFF           # #90 全开位掩码
+FIELD_HOST = "192.168.173.118"     # Field 服务器地址（#4 CFieldInfo 下发）
+FIELD_PORT = 15063
+FIELD_KEY = "0000000000000001"     # 16 位十六进制 check key
+BASE_OFF = 540                     # CPlayerBaseData offset2BufferStart
+OFF_CUR_EQUIP = 159                # 相对 block0
+OFF_SIGNATURE = 274                # 相对 block0
+OFF_HAVE_EQUIP = 1049              # CHaveEquip block
+
+# ValidateClient 载荷：id(2) + verLow(4) + verHigh(4) + extraSize(4) + Account(96)...
+_VALIDATE_ACCOUNT_OFF = 14
+_VALIDATE_ACCOUNT_LEN = 96
+
+
+def parse_validate_account(payload: bytes) -> str:
+    raw = payload[_VALIDATE_ACCOUNT_OFF:_VALIDATE_ACCOUNT_OFF + _VALIDATE_ACCOUNT_LEN]
+    return raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+def save_nickname(save: bytearray | None) -> str:
+    if save is None:
+        return DEFAULT_NICKNAME
+    raw = save[BASE_OFF + 121:BASE_OFF + 143].split(b"\x00", 1)[0]
+    return raw.decode("utf-8", "replace") or DEFAULT_NICKNAME
+
+
+def save_headicon(save: bytearray | None) -> int:
+    if save is None:
+        return 1
+    return int.from_bytes(save[BASE_OFF + 178:BASE_OFF + 180], "little") or 1
+
+
+def save_skill_id(save: bytearray | None) -> int:
+    if save is None:
+        return 0
+    return int.from_bytes(save[BASE_OFF + 194:BASE_OFF + 198], "little") & 0xFFFF
+
+
+def save_skill_max_level(save: bytearray | None) -> int:
+    sid = save_skill_id(save)
+    if save is None or not sid:
+        return 1
+    cnt = int.from_bytes(save[8557 + 24:8557 + 28], "little")
+    for i in range(cnt):
+        eoff = 8557 + 28 + i * 5
+        if int.from_bytes(save[eoff:eoff + 2], "little") == sid:
+            return max(1, int.from_bytes(save[eoff + 2:eoff + 4], "little"))
+    return 1
+
+
+def write_field_contex(account_id: int, save: bytearray | None) -> None:
+    """把玩家在场上的 SPlayerContex（217B）落盘，供 Field 生成角色。"""
+    if save is None:
+        return
+    try:
+        from .playerdb import build_field_contex
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        (SAVE_DIR / f"{account_id}.ctx").write_bytes(build_field_contex(save, account_id))
+    except Exception as e:  # noqa: BLE001
+        log.warning("write field contex failed: %s", e)
+
+
+def _load_saves():
+    try:
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        n = 0
+        for f in SAVE_DIR.glob("*.bin"):
+            SAVES[f.stem] = bytearray(f.read_bytes())
+            n += 1
+        log.info("loaded %d save(s) from %s", n, SAVE_DIR)
+    except OSError as e:
+        log.warning("load saves failed: %s", e)
+
+
+def _persist(account: str, save: bytearray):
+    try:
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        (SAVE_DIR / f"{account}.bin").write_bytes(bytes(save))
+    except OSError as e:
+        log.warning("persist save failed: %s", e)
+
+
+def build_on_world_connect() -> bytes:
+    # COnWorldConnect: u8 declarationCount = 0
+    body = bytes([0])
+    return encode_frame(make_packet(W2C_ON_WORLD_CONNECT, body))
+
+
+def build_validate_result(account: str, account_id: int, save: bytearray | None = None) -> bytes:
+    now_ms = int(time.time() * 1000)
+    player_db = compress_initial_sync(save if save is not None else make_rich_character(account))
+
+    b = Buf()
+    b.u16(W2C_VALIDATE_RESULT)
+    b.u16(SERVER_ID)          # +2  serverID
+    b.u16(1)                  # +4  flag==1 -> 允许 SyncServerTime
+    b.u32(0)                  # +6  unknown
+    b.u32(0)                  # +10 zoneTime (i32)
+    b.u64(now_ms)             # +14 serverNatureTime(ms)  ★客户端 SetNatureTime 读的是 +14 的 u64
+    b.u64(now_ms)             # +22 curUpdateTime(ms)
+    b.u64(account_id)         # +30 accountID
+    b.u32(0)                  # +38 unknown
+    b.fixed_str("", 32)       # +42 pictureKey(32)
+    b.u8(24)                  # +74 blockDataHeadSize
+    b.u32(len(player_db))     # +75 playerDataLen
+    b.u32(0)                  # +79 imgCDNLen
+    b.u32(0)                  # +83 trailingFlag
+    # +87: imgCDN(0) + playerData
+    b.raw(player_db)
+    payload = b.bytes()
+    assert payload[0:2] == W2C_VALIDATE_RESULT.to_bytes(2, "little")
+    return encode_frame(payload)
+
+
+def build_sync_server_time() -> bytes:
+    b = Buf()
+    b.u16(W2C_SYNC_SERVER_TIME)
+    b.u64(int(time.time() * 1000))
+    return encode_frame(b.bytes())
+
+
+async def sync_time_loop(writer: asyncio.StreamWriter):
+    try:
+        while True:
+            await asyncio.sleep(SYNC_INTERVAL)
+            writer.write(build_sync_server_time())
+            await writer.drain()
+    except (ConnectionError, asyncio.CancelledError):
+        return
+
+
+async def send_field_info_later(writer: asyncio.StreamWriter, delay: float):
+    """匹配成功后延迟下发 #4 CFieldInfo，把客户端引到 Field 服务器。"""
+    try:
+        await asyncio.sleep(delay)
+        writer.write(build_field_info(FIELD_HOST, FIELD_PORT, FIELD_KEY))
+        await writer.drain()
+        log.info("-> #4 CFieldInfo %s:%d key=%s", FIELD_HOST, FIELD_PORT, FIELD_KEY)
+    except (ConnectionError, asyncio.CancelledError):
+        return
+
+
+async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    peer = writer.get_extra_info("peername")
+    log.info("client connected: %s", peer)
+    account = ""
+    account_id = DEFAULT_ACCOUNT_ID
+    sync_task: asyncio.Task | None = None
+    save: bytearray | None = None
+
+    try:
+        # 1) 连接后主动下发 OnWorldConnect
+        writer.write(build_on_world_connect())
+        await writer.drain()
+
+        while True:
+            payload = await read_frame(reader)
+            if payload is None:
+                break
+
+            # 心跳（单字节）
+            if payload == bytes([HEARTBEAT_REQ]):
+                writer.write(bytes([HEARTBEAT_RPL]))
+                await writer.drain()
+                continue
+            if payload == bytes([HEARTBEAT_RPL]):
+                continue
+
+            if len(payload) < 2:
+                log.warning("short payload: %s", payload.hex())
+                continue
+
+            msg_id = int.from_bytes(payload[:2], "little")
+            body = payload[2:]
+
+            if msg_id == C2W_VALIDATE_CLIENT:
+                account = parse_validate_account(payload)
+                log.info("CValidateClient account=%r (%d bytes)", account, len(body))
+                save = SAVES.get(account)
+                if save is None:
+                    save = make_rich_character(account)
+                    SAVES[account] = save
+                write_field_contex(account_id, save)
+                writer.write(build_validate_result(account, account_id, save))
+                writer.write(build_notify_game_switch(GAME_SWITCH))
+                writer.write(build_notify_friend_init_data())
+                await writer.drain()
+                log.info("sent CW2C_ValidateResult + #90 GameSwitch=0x%X + Social #3001 FriendInitData", GAME_SWITCH)
+                if sync_task is None:
+                    sync_task = asyncio.create_task(sync_time_loop(writer))
+            elif msg_id == C2W_QUERY_ACTIVITY:
+                writer.write(build_answer_sign_in_activity_state())
+                writer.write(build_answer_roll_activity_state())
+                await writer.drain()
+                log.info("-> #70 CAnswerSignInActivityState + #71 CAnswerRollActivityState")
+            elif msg_id == C2W_DECLARATION:
+                writer.write(build_answer_declaration())
+                await writer.drain()
+                log.info("-> #69 CAnswerDeclaration (empty)")
+            elif msg_id == C2W_GET_ALL_RECORD_NEW:
+                writer.write(build_answer_get_all_record_new())
+                await writer.drain()
+                log.info("-> #48 CAnswerGetAllRecordNew")
+            elif msg_id == C2W_QUERY_PLAYER_BASE_DATA:
+                writer.write(build_answer_query_player_base_data())
+                await writer.drain()
+                log.info("-> #40 CAnswerQueryPlayerBaseData")
+            elif msg_id == C2W_QUERY_RAINBOW_GOLD:
+                writer.write(build_answer_rainbow_gold())
+                await writer.drain()
+                log.info("-> #52 CAnswerRainbowGold")
+            elif msg_id == C2W_CHECK_ENTER_ROOM:
+                room_type = body[0] if body else 0
+                writer.write(build_answer_check_enter_room(room_type, 0))
+                await writer.drain()
+                log.info("-> #58 CAnswerCheckEnterRoom roomType=%d", room_type)
+            elif msg_id in (C2W_CREATE_TEAM, C2W_JOIN_TEAM):
+                if msg_id == C2W_CREATE_TEAM:
+                    team_type = body[0] if body else 0
+                    result_type = 0
+                else:
+                    team_type = body[8] if len(body) >= 9 else 0
+                    result_type = 1
+                member = {"account_id": account_id, "name": save_nickname(save),
+                          "head_icon": save_headicon(save),
+                          "skill_id": save_skill_id(save),
+                          "skill_max_level": save_skill_max_level(save),
+                          "captain": True, "ready": False}
+                writer.write(build_team_result(1, team_type, result_type, 0))
+                writer.write(build_sync_team_info(1, team_type, [member], 0))
+                await writer.drain()
+                log.info("-> #5 CTeamResult + #6 CSyncTeamInfo (type=%d)", team_type)
+            elif msg_id == C2W_LEAVE_TEAM:
+                writer.write(build_team_result(0, 0, 2, 0))
+                await writer.drain()
+                log.info("-> #5 CTeamResult (leave)")
+            elif msg_id == C2W_START_MATCH_TEAM:
+                writer.write(build_answer_start_match_team())
+                await writer.drain()
+                log.info("-> #17 CAnswerStartMatchTeam")
+                asyncio.create_task(send_field_info_later(writer, 2.0))
+            elif msg_id == C2W_STOP_MATCH_TEAM:
+                writer.write(build_answer_stop_match_team())
+                await writer.drain()
+                log.info("-> #18 CAnswerStopMatchTeam")
+            elif msg_id == C2W_JOIN_GAME:
+                other = int.from_bytes(body[0:8], "little") if len(body) >= 8 else 0
+                tid = int.from_bytes(body[8:16], "little") if len(body) >= 16 else 0
+                writer.write(build_answer_join_game(other, tid, 0))
+                await writer.drain()
+                log.info("-> #26 CAnswerJoinGame account=%d team=%d", other, tid)
+            elif msg_id == C2W_USING_SKIN and save is not None:
+                skin_id = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                data = skin_id.to_bytes(2, "little")
+                save[BASE_OFF + OFF_CUR_EQUIP:BASE_OFF + OFF_CUR_EQUIP + 2] = data
+                writer.write(build_notify_property_changed(0, [(OFF_CUR_EQUIP, data)]))
+                await writer.drain()
+                log.info("-> #6 UsingSkin id=%d (+#1 diff)", skin_id)
+            elif msg_id == C2W_ALTER_SIGNATURE and save is not None:
+                sig = body[:76].ljust(76, b"\x00")
+                save[BASE_OFF + OFF_SIGNATURE:BASE_OFF + OFF_SIGNATURE + 76] = sig
+                writer.write(build_notify_property_changed(0, [(OFF_SIGNATURE, sig)]))
+                await writer.drain()
+                log.info("-> #81 AlterSignature (+#1 diff)")
+            elif msg_id == C2W_BUY_SKIN and save is not None:
+                skin_id = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                b_off = OFF_HAVE_EQUIP
+                cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                if 0 <= cnt < 256:
+                    save[b_off + 28 + cnt * 2:b_off + 28 + cnt * 2 + 2] = skin_id.to_bytes(2, "little")
+                    save[b_off + 24:b_off + 28] = (cnt + 1).to_bytes(4, "little")
+                    writer.write(build_notify_property_changed(
+                        2, [(24, (cnt + 1).to_bytes(4, "little")),
+                            (28 + cnt * 2, skin_id.to_bytes(2, "little"))]))
+                writer.write(build_answer_buy_skin(skin_id, 1))
+                await writer.drain()
+                log.info("-> #42 BuySkin id=%d", skin_id)
+            elif msg_id == C2W_FUSION:
+                fid = int.from_bytes(body[0:4], "little") if len(body) >= 4 else 0
+                if save is not None and fid:
+                    b_off = OFF_HAVE_EQUIP
+                    cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                    have = {int.from_bytes(save[b_off + 28 + i * 2:b_off + 30 + i * 2], "little")
+                            for i in range(cnt)}
+                    if fid not in have and cnt < 256:
+                        save[b_off + 28 + cnt * 2:b_off + 30 + cnt * 2] = fid.to_bytes(2, "little")
+                        save[b_off + 24:b_off + 28] = (cnt + 1).to_bytes(4, "little")
+                        writer.write(build_notify_property_changed(
+                            2, [(24, (cnt + 1).to_bytes(4, "little")),
+                                (28 + cnt * 2, fid.to_bytes(2, "little"))]))
+                writer.write(build_answer_fusion(fid, 1))
+                await writer.drain()
+                log.info("-> #56 CAnswerFusion id=%d (+skin)", fid)
+            elif msg_id == C2W_DELOCK_SKILL:
+                sid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                if save is not None:
+                    b_off = 8557
+                    cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                    for i in range(cnt):
+                        eoff = b_off + 28 + i * 5
+                        if int.from_bytes(save[eoff:eoff + 2], "little") == sid:
+                            save[eoff + 4] = 2   # eSDST_Unlock
+                            writer.write(build_notify_property_changed(14, [(28 + i * 5 + 4, bytes([2]))]))
+                            break
+                writer.write(build_notify_delock_result(3))
+                await writer.drain()
+                log.info("-> #78 DelockResult skill=%d", sid)
+            elif msg_id == C2W_UPGRADE_SKILL:
+                sid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                if save is not None:
+                    b_off = 8557
+                    cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                    for i in range(cnt):
+                        eoff = b_off + 28 + i * 5
+                        if int.from_bytes(save[eoff:eoff + 2], "little") == sid:
+                            lvl = int.from_bytes(save[eoff + 2:eoff + 4], "little") + 1
+                            save[eoff + 2:eoff + 4] = lvl.to_bytes(2, "little")
+                            writer.write(build_notify_property_changed(14, [(28 + i * 5 + 2, lvl.to_bytes(2, "little"))]))
+                            break
+                writer.write(build_notify_upgrade_skill_result(True))
+                await writer.drain()
+                log.info("-> #79 UpgradeSkillResult skill=%d", sid)
+            elif msg_id == C2W_ALTER_USE_SKILL and save is not None:
+                sid = int.from_bytes(body[0:4], "little") if len(body) >= 4 else 0
+                save[BASE_OFF + 194:BASE_OFF + 198] = sid.to_bytes(4, "little")
+                write_field_contex(account_id, save)
+                writer.write(build_notify_property_changed(0, [(194, sid.to_bytes(4, "little"))]))
+                await writer.drain()
+                log.info("-> AlterUseSkill id=%d (+#1)", sid)
+            elif msg_id == C2W_ALTER_PASSIVE_SKILL and save is not None:
+                sid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                b_off = 8509   # CPassiveSkill block13
+                cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                slots = [int.from_bytes(save[b_off + 28 + i * 4:b_off + 32 + i * 4], "little")
+                         for i in range(min(cnt, 5))]
+                if sid not in slots and len(slots) < 5:
+                    slots.append(sid)
+                    save[b_off + 24:b_off + 28] = len(slots).to_bytes(4, "little")
+                    for i, v in enumerate(slots):
+                        save[b_off + 28 + i * 4:b_off + 32 + i * 4] = v.to_bytes(4, "little")
+                    block = len(slots).to_bytes(4, "little") + b"".join(v.to_bytes(4, "little") for v in slots)
+                    writer.write(build_notify_property_changed(13, [(24, block)]))
+                await writer.drain()
+                log.info("-> AlterPassiveSkill id=%d (+#1)", sid)
+            elif msg_id == C2W_QUERY_FOLLOWEES_RANK:
+                entry = {"account_id": account_id, "name": save_nickname(save),
+                         "head_icon": save_headicon(save)}
+                writer.write(build_answer_followees_rank([entry]))
+                await writer.drain()
+                log.info("-> #2000 AnswerFolloweesRank name=%r", entry["name"])
+            elif msg_id == C2W_QUERY_WORLD_RECORD:
+                rt = body[0] if body else 0
+                entry = {"account_id": account_id, "name": save_nickname(save),
+                         "head_icon": save_headicon(save), "value": 1, "value2": 0}
+                writer.write(build_answer_world_record(rt, [entry]))
+                await writer.drain()
+                log.info("-> #2001 AnswerWorldRecord type=%d", rt)
+            elif msg_id == C2W_QUERY_WORLD_MAX_RECORD:
+                nm = save_nickname(save)
+                rows = [(nm, 12345), (nm, 6789), (nm, 4321)]
+                writer.write(build_answer_world_max_record(rows))
+                await writer.drain()
+                log.info("-> #2002 AnswerWorldMaxRecord name=%r", nm)
+            elif msg_id == C2W_UPLOAD_PICTURE:
+                ptype = body[0] if body else 0
+                psize = int.from_bytes(body[1:5], "little") if len(body) >= 5 else 0
+                if account:
+                    PICTURES.setdefault(account, {})[ptype] = bytes(body[5:5 + psize])
+                writer.write(build_answer_upload_jpg_image(0))
+                await writer.drain()
+                log.info("-> #15 UploadJpgImage type=%d size=%d (stored)", ptype, psize)
+            elif msg_id == C2W_QUERY_PICTURE_DATA:
+                stats = [(t, 1) for t in sorted(PICTURES.get(account, {}).keys())]
+                writer.write(build_answer_picture_data(stats))
+                await writer.drain()
+                log.info("-> #34 PictureData %s", stats)
+            elif msg_id == C2W_DELETE_PICTURE:
+                ptype = body[0] if body else 0
+                PICTURES.get(account, {}).pop(ptype, None)
+                writer.write(build_answer_delete_picture(0))
+                await writer.drain()
+                log.info("-> #30 DeletePicture type=%d", ptype)
+            elif msg_id == C2W_UNLOCK_TREASURE_BOX:
+                box_id = int.from_bytes(body[0:4], "little") if len(body) >= 4 else 0
+                get_time = int.from_bytes(body[4:8], "little") if len(body) >= 8 else 0
+                pos = int.from_bytes(body[8:12], "little") if len(body) >= 12 else 0
+                writer.write(build_answer_unlock_treasure_box(box_id, get_time, pos))
+                await writer.drain()
+                log.info("-> #61 UnlockTreasureBox box=%d", box_id)
+            elif msg_id == C2W_ACCELERATE_TREASURE_BOX:
+                box_id = int.from_bytes(body[0:4], "little") if len(body) >= 4 else 0
+                writer.write(build_answer_accelerate_treasure_box(box_id, 0))
+                await writer.drain()
+                log.info("-> #54 AccelerateTreasureBox box=%d", box_id)
+            elif msg_id in (C2W_OPEN_TREASURE_BOX, C2W_COULD_OPEN_TREASURE_BOX):
+                box_id = int.from_bytes(body[0:4], "little") if len(body) >= 4 else 0
+                pos = int.from_bytes(body[8:12], "little") if len(body) >= 12 else 0
+                writer.write(build_get_fragment(box_id, 0, pos, []))
+                await writer.drain()
+                log.info("-> #57 GetFragment box=%d", box_id)
+            elif msg_id == C2W_RENAME and save is not None:
+                name = body[:22].split(b"\x00", 1)[0].decode("utf-8", "replace")
+                nb = name.encode("utf-8")[:22].ljust(22, b"\x00")
+                save[BASE_OFF + 121:BASE_OFF + 143] = nb
+                writer.write(build_answer_modify_char_name(0, name))
+                writer.write(build_notify_property_changed(0, [(121, nb)]))
+                writer.write(build_answer_followees_rank([{"account_id": account_id, "name": name,
+                                                          "head_icon": save_headicon(save)}]))
+                await writer.drain()
+                log.info("-> #16 CAnswerModifyCharName name=%r (+#2000 refresh)", name)
+            elif msg_id == C2W_CHANGE_HEAD_ICON and save is not None:
+                index = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                d = index.to_bytes(2, "little")
+                save[BASE_OFF + 178:BASE_OFF + 180] = d
+                writer.write(build_answer_change_head_icon(index, 0))
+                writer.write(build_notify_property_changed(0, [(178, d)]))
+                writer.write(build_answer_followees_rank([{"account_id": account_id,
+                                                          "name": save_nickname(save), "head_icon": index or 1}]))
+                await writer.drain()
+                log.info("-> #19 CAnswerChangeHeadIcon index=%d (+#2000 refresh)", index)
+            elif msg_id == C2W_USE_RHYTHM_NOTICE_BAR and save is not None:
+                index = body[0] if body else 0
+                save[BASE_OFF + 193] = index
+                writer.write(build_notify_property_changed(0, [(193, bytes([index]))]))
+                await writer.drain()
+                log.info("-> UseRhythmNoticeBar index=%d (+#1)", index)
+            elif msg_id == C2W_USE_BATTLE_FACE and save is not None:
+                index = body[0] if body else 0
+                b_off = 5993   # CBattleFaceData block10
+                cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
+                arr = bytearray()
+                for i in range(cnt):
+                    fid = save[b_off + 28 + i * 2]
+                    used = 1 if fid == index else 0
+                    save[b_off + 28 + i * 2 + 1] = used
+                    arr += bytes([fid, used])
+                block = cnt.to_bytes(4, "little") + bytes(arr)
+                writer.write(build_notify_property_changed(10, [(24, block)]))
+                await writer.drain()
+                log.info("-> UseBattleFace index=%d (+#1)", index)
+            elif msg_id == C2W_ALTER_PLAYER_INFO and save is not None:
+                data = bytes([body[0] if len(body) >= 1 else 0,
+                              body[1] if len(body) >= 2 else 0,
+                              body[2] if len(body) >= 3 else 0,
+                              body[3] if len(body) >= 4 else 0])
+                save[BASE_OFF + 270:BASE_OFF + 274] = data
+                writer.write(build_notify_property_changed(0, [(270, data)]))
+                await writer.drain()
+                log.info("-> AlterPlayerInfo sex=%d age=%d con=%d area=%d (+#1)", data[0], data[1], data[2], data[3])
+            elif msg_id == C2W_ALTER_FIRST_EVENT and save is not None:
+                ev = int.from_bytes(body[0:2], "little", signed=True) if len(body) >= 2 else 0
+                if 0 <= ev < 384:
+                    ary, bit = ev // 32, ev % 32
+                    off = 893 + 28 + ary * 4
+                    cur = int.from_bytes(save[off:off + 4], "little") | (1 << bit)
+                    d = cur.to_bytes(4, "little")
+                    save[off:off + 4] = d
+                    writer.write(build_notify_property_changed(1, [(28 + ary * 4, d)]))
+                    await writer.drain()
+                    log.info("-> AlterFirstEvent index=%d (+#1)", ev)
+            elif msg_id in C2W_NAMES:
+                log.info("C2W #%d %s (%d bytes)", msg_id, C2W_NAMES[msg_id], len(body))
+            else:
+                log.info("C2W #%d unknown (%d bytes) hex=%s", msg_id, len(body), body[:80].hex())
+            if account and save is not None:
+                _persist(account, save)
+    except asyncio.IncompleteReadError:
+        pass
+    except ConnectionError:
+        pass
+    finally:
+        if sync_task:
+            sync_task.cancel()
+        log.info("client disconnected: %s", peer)
+        try:
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def amain(host: str, port: int):
+    _load_saves()
+    server = await asyncio.start_server(handle_client, host, port)
+    addrs = ", ".join(str(s.getsockname()) for s in server.sockets or [])
+    log.info("World server listening on %s", addrs)
+    async with server:
+        await server.serve_forever()
+
+
+def main():
+    global FIELD_HOST, FIELD_PORT, FIELD_KEY
+    ap = argparse.ArgumentParser(description="粉刷匠大作战 World 服务端")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=15062)
+    ap.add_argument("--field-host", default=FIELD_HOST)
+    ap.add_argument("--field-port", type=int, default=FIELD_PORT)
+    ap.add_argument("--field-key", default=FIELD_KEY)
+    ap.add_argument("--log", default="INFO")
+    args = ap.parse_args()
+    FIELD_HOST, FIELD_PORT, FIELD_KEY = args.field_host, args.field_port, args.field_key
+    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        asyncio.run(amain(args.host, args.port))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

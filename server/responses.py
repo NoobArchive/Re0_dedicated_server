@@ -1,0 +1,656 @@
+"""
+登录后各 W2C 应答的构造（字段顺序严格按 Lua 的 OnUnpack/OnNetReply）。
+
+参考 PrtShellWorld2Client.lua：
+  #48 CAnswerGetAllRecordNew
+  #40 CAnswerQueryPlayerBaseData
+  #52 CAnswerRainbowGold
+  #58 CAnswerCheckEnterRoom
+"""
+from __future__ import annotations
+
+from .protocol import (
+    Buf, encode_frame,
+    W2C_ANSWER_GET_ALL_RECORD_NEW, W2C_ANSWER_QUERY_PLAYER_BASE_DATA,
+    W2C_ANSWER_RAINBOW_GOLD, W2C_ANSWER_CHECK_ENTER_ROOM,
+    W2C_ANSWER_DECLARATION, W2C_ANSWER_SIGN_IN_ACTIVITY_STATE,
+    W2C_ANSWER_ROLL_ACTIVITY_STATE,
+    W2C_TEAM_RESULT, W2C_SYNC_TEAM_INFO, W2C_ANSWER_START_MATCH_TEAM,
+    W2C_ANSWER_STOP_MATCH_TEAM, W2C_ANSWER_JOIN_GAME,
+    W2C_NOTIFY_PROPERTY_CHANGED, W2C_NOTIFY_GAME_SWITCH,
+    W2C_ANSWER_BUY_SKIN, W2C_ANSWER_FUSION, W2C_NOTIFY_DELOCK_RESULT,
+    W2C_NOTIFY_UPGRADE_SKILL_RESULT, W2C_ANSWER_UNLOCK_TREASURE_BOX,
+    W2C_ANSWER_ACCELERATE_TREASURE_BOX, W2C_GET_FRAGMENT,
+    W2C_ANSWER_MODIFY_CHAR_NAME,
+    W2C_FIELD_INFO, W2C_ANSWER_CHANGE_HEAD_ICON,
+    W2C_ANSWER_UPLOAD_JPG_IMAGE, W2C_ANSWER_PICTURE_DATA, W2C_ANSWER_DELETE_PICTURE,
+    W2C_ANSWER_FOLLOWEES_RANK, W2C_ANSWER_WORLD_RECORD, W2C_ANSWER_WORLD_MAX_RECORD,
+    W2C_S2C_NOTIFY_FRIEND_INIT_DATA,
+)
+
+CHARNAME_BYTE_SIZE = 21          # 客户端读 CHARNAME_BYTE_SIZE + 1 = 22
+SIGNATURE_BYTE_SIZE = 75         # Char_Signature_Byte_Size = 3*25，客户端读 +1 = 76
+ALL_GRADE_RECORD_COLUMN = 9      # All_GRADE_RECORD_COLUMN
+
+DEFAULT_NICKNAME = "Painter"
+DEFAULT_HEAD_ICON = 1
+DEFAULT_SIGNATURE = ""
+
+
+def build_answer_get_all_record_new() -> bytes:
+    """
+    #48 CAnswerGetAllRecordNew。
+    客户端先按 9 条记录×4 u32 读（= Today/Week/History × 3 模式），
+    再读 5 个 u32（无尽时长/竞速分）。全 0 即可。
+    """
+    b = Buf()
+    b.u16(W2C_ANSWER_GET_ALL_RECORD_NEW)
+    for _ in range(ALL_GRADE_RECORD_COLUMN * 4):   # 36 u32
+        b.u32(0)
+    b.u32(0)  # nEndlessTimeToday
+    b.u32(0)  # nEndlessTimeWeek
+    b.u32(0)  # nEndlessTimeHistory
+    b.u32(0)  # nRaceScoreDay
+    b.u32(0)  # nRaceScoreWeek
+    return encode_frame(b.bytes())
+
+
+def build_answer_query_player_base_data(nickname: str = DEFAULT_NICKNAME,
+                                        head_icon: int = DEFAULT_HEAD_ICON,
+                                        signature: str = DEFAULT_SIGNATURE) -> bytes:
+    """#40 CAnswerQueryPlayerBaseData（被查询玩家资料）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_QUERY_PLAYER_BASE_DATA)
+    b.fixed_str(nickname, CHARNAME_BYTE_SIZE + 1)
+    b.u16(head_icon)          # nHeadIcon
+    b.u32(0)                  # nBeCommendCount
+    b.u32(0)                  # nLadderStarCount
+    b.u8(1)                   # nOnLineStatus
+    b.u8(0)                   # nSex
+    b.u8(0)                   # nAge
+    b.u8(0)                   # nConstellation
+    b.u8(0)                   # nArea
+    b.fixed_str(signature, SIGNATURE_BYTE_SIZE + 1)
+    return encode_frame(b.bytes())
+
+
+def build_answer_rainbow_gold(day: int = 0, history: int = 0) -> bytes:
+    """#52 CAnswerRainbowGold（OnUnpack 为空，直接在 OnNetReply 里读 2 个 u32）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_RAINBOW_GOLD)
+    b.u32(day)
+    b.u32(history)
+    return encode_frame(b.bytes())
+
+
+def build_answer_check_enter_room(room_type: int, result: int = 0) -> bytes:
+    """#58 CAnswerCheckEnterRoom：u8 roomType, u8 result（0=允许进入）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_CHECK_ENTER_ROOM)
+    b.u8(room_type)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_answer_declaration() -> bytes:
+    """#69 CAnswerDeclaration：u8 声明条数 = 0（无公告/活动声明）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_DECLARATION)
+    b.u8(0)
+    return encode_frame(b.bytes())
+
+
+def build_answer_sign_in_activity_state(cur_day_stamp: int = 0, sign_in_value: int = 0,
+                                        sign_in_flag: int = 1, first_login: bool = False) -> bytes:
+    """#70 CAnswerSignInActivityState：u32/u32/u8/bool。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_SIGN_IN_ACTIVITY_STATE)
+    b.u32(cur_day_stamp)
+    b.u32(sign_in_value)
+    b.u8(sign_in_flag)
+    b.u8(1 if first_login else 0)
+    return encode_frame(b.bytes())
+
+
+def build_answer_roll_activity_state(roll_index: int = 0, can_roll: bool = False,
+                                     left_times: int = 0) -> bytes:
+    """#71 CAnswerRollActivityState：u8/bool/u8。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_ROLL_ACTIVITY_STATE)
+    b.u8(roll_index)
+    b.u8(1 if can_roll else 0)
+    b.u8(left_times)
+    return encode_frame(b.bytes())
+
+
+# ---------------- 组队 / 匹配 ----------------
+
+def build_team_result(team_id: int, team_type: int, type_: int, result: int) -> bytes:
+    """#5 CTeamResult：u64 teamID, u8 teamType, u8 type, u8 result。"""
+    b = Buf()
+    b.u16(W2C_TEAM_RESULT)
+    b.u64(team_id)
+    b.u8(team_type)
+    b.u8(type_)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_sync_team_info(team_id: int, team_type: int, members, left_time: int = 0) -> bytes:
+    """
+    #6 CSyncTeamInfo：u64 teamID, u32 count, u8 type, u32 leftTime,
+    每成员: u64 accountID, name(22), u16 headIcon, u16 musicID, u32 ladderStar,
+            u16 skillID, u8 skillMaxLevel, u8 pos, u32 matchStartTime,
+            bool captain, bool ready, bool disable
+    members: list of dict(account_id, name, head_icon, music_id, ladder_star,
+                          skill_id, skill_max_level, pos, match_start_time,
+                          captain, ready, disable)
+    """
+    b = Buf()
+    b.u16(W2C_SYNC_TEAM_INFO)
+    b.u64(team_id)
+    b.u32(len(members))
+    b.u8(team_type)
+    b.u32(left_time)
+    for m in members:
+        b.u64(m.get("account_id", 0))
+        b.fixed_str(m.get("name", DEFAULT_NICKNAME), CHARNAME_BYTE_SIZE + 1)
+        b.u16(m.get("head_icon", DEFAULT_HEAD_ICON))
+        b.u16(m.get("music_id", 0))
+        b.u32(m.get("ladder_star", 0))
+        b.u16(m.get("skill_id", 0))
+        b.u8(m.get("skill_max_level", 1))
+        b.u8(m.get("pos", 0))
+        b.u32(m.get("match_start_time", 0))
+        b.u8(1 if m.get("captain") else 0)
+        b.u8(1 if m.get("ready") else 0)
+        b.u8(1 if m.get("disable") else 0)
+    return encode_frame(b.bytes())
+
+
+def build_answer_start_match_team() -> bytes:
+    """#17 CAnswerStartMatchTeam（无 payload）。"""
+    return encode_frame(Buf().u16(W2C_ANSWER_START_MATCH_TEAM).bytes())
+
+
+def build_answer_stop_match_team() -> bytes:
+    """#18 CAnswerStopMatchTeam（无 payload）。"""
+    return encode_frame(Buf().u16(W2C_ANSWER_STOP_MATCH_TEAM).bytes())
+
+
+def build_answer_join_game(account_id: int, team_id: int, result: int = 0) -> bytes:
+    """#26 CAnswerJoinGame：u64 accountID, u64 teamID, u8 result。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_JOIN_GAME)
+    b.u64(account_id)
+    b.u64(team_id)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+# ---------------- 存档增量 / 资产 / 技能 / 宝箱 ----------------
+
+def build_notify_property_changed(block_index: int, diffs) -> bytes:
+    """
+    #1 CNotifyPropertyChanged（chunkType=0 Char）。
+    diffs: [(offset_relative_to_block, data_bytes), ...]
+    客户端把每段写到 buffer[offset2BufferStart + offset]。
+    """
+    b = Buf()
+    b.u16(W2C_NOTIFY_PROPERTY_CHANGED)
+    b.u8(0)                    # m_nChunkType = eTrunkType_Char
+    b.u16(block_index)
+    b.u16(len(diffs))
+    for off, data in diffs:
+        b.u16(off)
+        b.u16(len(data))
+        b.raw(data)
+    return encode_frame(b.bytes())
+
+
+def build_notify_game_switch(mask: int) -> bytes:
+    """#90 CNotifyGameSwitch：u32 位掩码（见 ClientConstValueDefine.lua）。"""
+    b = Buf()
+    b.u16(W2C_NOTIFY_GAME_SWITCH)
+    b.u32(mask)
+    return encode_frame(b.bytes())
+
+
+def build_answer_modify_char_name(result: int, name: str = "") -> bytes:
+    """#16 CAnswerModifyCharName：u8 result, name(22)。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_MODIFY_CHAR_NAME)
+    b.u8(result)
+    b.fixed_str(name, CHARNAME_BYTE_SIZE + 1)
+    return encode_frame(b.bytes())
+
+
+def build_answer_buy_skin(skin_id: int, result: int = 1) -> bytes:
+    """#42 CAnswerBuySkin：u16 skinID, u8 result（1=成功）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_BUY_SKIN)
+    b.u16(skin_id)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_answer_fusion(fusion_id: int, result: int = 1) -> bytes:
+    """#56 CAnswerFusion：u32 fusionID, u8 result（1=成功）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_FUSION)
+    b.u32(fusion_id)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_notify_delock_result(type_: int = 3) -> bytes:
+    """#78 CNotifyDelockResult：u8 type（3=成功）。"""
+    b = Buf()
+    b.u16(W2C_NOTIFY_DELOCK_RESULT)
+    b.u8(type_)
+    return encode_frame(b.bytes())
+
+
+def build_notify_upgrade_skill_result(succ: bool = True) -> bytes:
+    """#79 CNotifyUpgradeSkillResult：bool。"""
+    b = Buf()
+    b.u16(W2C_NOTIFY_UPGRADE_SKILL_RESULT)
+    b.u8(1 if succ else 0)
+    return encode_frame(b.bytes())
+
+
+def build_answer_unlock_treasure_box(box_id: int, get_time: int, pos_index: int) -> bytes:
+    """#61 CAnswerUnlockTreasureBox：u32 boxID, u32 getTime, u32 posIndex。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_UNLOCK_TREASURE_BOX)
+    b.u32(box_id)
+    b.u32(get_time)
+    b.u32(pos_index)
+    return encode_frame(b.bytes())
+
+
+def build_answer_accelerate_treasure_box(box_id: int, result: int = 0) -> bytes:
+    """#54 CAnwerAccelerateTreasureBox：u32 boxID, u8 result。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_ACCELERATE_TREASURE_BOX)
+    b.u32(box_id)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_get_fragment(box_id: int, exp_add: int, pos_index: int, props) -> bytes:
+    """#57 CGetFragment：u32 boxID, u32 expAdd, u32 posIndex, u8 count, {u8 type,u32 index,u32 count}*。"""
+    b = Buf()
+    b.u16(W2C_GET_FRAGMENT)
+    b.u32(box_id)
+    b.u32(exp_add)
+    b.u32(pos_index)
+    b.u8(len(props))
+    for t, idx, cnt in props:
+        b.u8(t)
+        b.u32(idx)
+        b.u32(cnt)
+    return encode_frame(b.bytes())
+
+
+def build_answer_change_head_icon(index: int, result: int = 0) -> bytes:
+    """#19 CAnswerChangeHeadIcon：u16 index, u8 result（0=成功）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_CHANGE_HEAD_ICON)
+    b.u16(index)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_field_info(address: str, port: int, check_key: str = "0000000000000001",
+                     reconnect: int = 0) -> bytes:
+    """
+    #4 CFieldInfo：把客户端引到 Field 服务器。
+    载荷：char[64] address, u16 port, u32 keyLow, u32 keyHigh, u8 reconnect。
+    check_key 为 16 位十六进制字符串（高32位在前），见 Help.lua WriteUnit64String。
+    """
+    key = check_key.rjust(16, "0")
+    low = int(key[8:16], 16)
+    high = int(key[0:8], 16)
+    b = Buf()
+    b.u16(W2C_FIELD_INFO)
+    b.fixed_str(address, 64)
+    b.u16(port)
+    b.u32(low)
+    b.u32(high)
+    b.u8(reconnect)
+    return encode_frame(b.bytes())
+
+
+# ---------------- 图片（自定义头像） ----------------
+
+def build_answer_upload_jpg_image(result: int = 0) -> bytes:
+    """#15 CAnswerUploadJpgImage：u8 result（0=成功）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_UPLOAD_JPG_IMAGE)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_answer_delete_picture(result: int = 0) -> bytes:
+    """#30 CAnswerDeletePicture：u8 result（0=成功）。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_DELETE_PICTURE)
+    b.u8(result)
+    return encode_frame(b.bytes())
+
+
+def build_answer_picture_data(statuses) -> bytes:
+    """#34 CAnswerPictureData：u8 count, {u8 index, u8 status}*。statuses: [(index,status)]"""
+    b = Buf()
+    b.u16(W2C_ANSWER_PICTURE_DATA)
+    b.u8(len(statuses))
+    for idx, st in statuses:
+        b.u8(idx)
+        b.u8(st)
+    return encode_frame(b.bytes())
+
+
+# ---------------- Rank（2000+） ----------------
+
+def build_answer_followees_rank(entries) -> bytes:
+    """#2000 CAnswerFolloweesRank。entries: list[dict]。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_FOLLOWEES_RANK)
+    b.u32(len(entries))
+    for e in entries:
+        b.u64(e.get("account_id", 0))
+        b.fixed_str(e.get("name", DEFAULT_NICKNAME), CHARNAME_BYTE_SIZE + 1)
+        b.u16(e.get("head_icon", DEFAULT_HEAD_ICON))
+        b.u32(e.get("star", 0))
+        b.u32(e.get("season_max", 0))
+        for k in ("endless_day", "endless_week", "endless_history",
+                  "limit_day", "limit_week", "limit_history",
+                  "team_day", "team_week", "team_history"):
+            b.u32(e.get(k, 0))
+        for k in ("e_day_area", "e_day_time", "e_week_area", "e_week_time",
+                  "e_hist_area", "e_hist_time"):
+            b.u32(e.get(k, 0))
+        for k in ("race_day", "race_week", "race_month"):
+            b.u32(e.get(k, 0))
+    return encode_frame(b.bytes())
+
+
+def build_answer_world_record(rank_type: int, entries) -> bytes:
+    """#2001 CAnswerWorldRecord。entries: list[dict]。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_WORLD_RECORD)
+    b.u8(rank_type)
+    b.u32(len(entries))
+    for e in entries:
+        b.u64(e.get("account_id", 0))
+        b.fixed_str(e.get("name", DEFAULT_NICKNAME), CHARNAME_BYTE_SIZE + 1)
+        b.u16(e.get("head_icon", DEFAULT_HEAD_ICON))
+        b.u32(e.get("value", 0))
+        b.u32(e.get("value2", 0))
+    return encode_frame(b.bytes())
+
+
+def build_answer_world_max_record(rows) -> bytes:
+    """#2002 CAnswerWorldMaxRecord。rows: [(name, score), (name, score), (name, score)]。"""
+    b = Buf()
+    b.u16(W2C_ANSWER_WORLD_MAX_RECORD)
+    for name, score in rows:
+        b.fixed_str(name, CHARNAME_BYTE_SIZE + 1)
+        b.u32(score)
+    return encode_frame(b.bytes())
+
+
+def build_notify_friend_init_data() -> bytes:
+    """
+    Social #3001 CNotifyFriendInitData（空好友列表）。
+    客户端收到后 dispatch "SocialLoginSucc" → 创建排行榜窗口并查询 #2000。
+    """
+    b = Buf()
+    b.u16(W2C_S2C_NOTIFY_FRIEND_INIT_DATA)
+    b.u32(0)  # followeeCount
+    b.u32(0)  # followerCount
+    b.u32(0)  # blacklistCount
+    b.u32(0)  # followerTotalCount
+    b.u32(0)  # newFollowerCount
+    b.u8(0)   # bRefuseFollowers
+    return encode_frame(b.bytes())
+
+
+# ---------------- Field：CF2C_AnswerJoinRoomSucceed ----------------
+
+def rle_encode(data: bytes) -> bytes:
+    """
+    Gamma 的 RLE（CF2C_AnswerJoinRoomSucceed 地块数据用）：
+      高 bit 清 0: [count(0..127)] [byte]  -> 重复 count 次
+      高 bit 置 1: [0x80|count] [count 字节] -> 原样复制
+    """
+    out = bytearray()
+    i, n = 0, len(data)
+    while i < n:
+        # 重复段
+        j = i
+        while j < n and data[j] == data[i] and (j - i) < 127:
+            j += 1
+        if j - i >= 3:
+            out.append(j - i)
+            out.append(data[i])
+            i = j
+            continue
+        # 原样段
+        j = i
+        while j < n and (j - i) < 127:
+            if j + 2 < n and data[j] == data[j + 1] == data[j + 2]:
+                break
+            j += 1
+        out.append(0x80 | (j - i))
+        out += data[i:j]
+        i = j
+    return bytes(out)
+
+
+def build_answer_join_room_succeed(scene_id: int = 1, map_field: int = 1, flag: int = 0,
+                                   field10: int = 0, manor_count: int = 0,
+                                   item_count: int = 0, manor_grid: bytes = b"",
+                                   extra: bytes = b"", item_entries: bytes = b"") -> bytes:
+    """
+    CF2C_AnswerJoinRoomSucceed（Field 原生消息 #1）的载荷，**不含** [BE16 len]/KCP 封装。
+    结构（见 docs/field-protocol.md §6.3）：
+      u8 msgID=1, u64 sceneID(+1), u8 roomType(+9), u32(+10),
+      u8 manorCount(+14), u16 itemCount(+15), u32 manorCompLen(+17), manorData...
+    """
+    body = bytearray([1])                       # msg id
+    body += scene_id.to_bytes(4, "little")      # +1  sceneID 低32
+    body += map_field.to_bytes(4, "little")     # +5  sceneID 高32
+    body += bytes([flag & 0xFF])                # +9  roomType
+    body += field10.to_bytes(4, "little")       # +10
+    body += bytes([manor_count & 0xFF])         # +14
+    body += item_count.to_bytes(2, "little")    # +15
+    comp = rle_encode(manor_grid)
+    body += len(comp).to_bytes(4, "little")     # +17
+    body += comp                                # +21
+    body += extra                               # manor 条目
+    body += item_entries                        # 道具段（在 manor 条目之后）
+    return bytes(body)
+
+
+# SPlayerContex（217 字节）字段偏移（逆向自 CGameScene::AddRandomAI + CPlayer::OnObjectCreated
+# + CGameScene::GetPlayerByAccountID）
+SPC_SIZE = 0xD9
+SPC_ACCOUNT_ID = 0       # u64  账号 ID（GetPlayerByAccountID 用它匹配；AI 为 0）
+SPC_TEAM_ID = 8          # u32  所属 manor/队伍 ID
+SPC_HEAD_ID = 12         # i16  头像
+SPC_EQUIP_ID = 14        # i16  装备/皮肤（OnEquipUpdated 决定身体外观）
+SPC_MUSIC_ID = 16        # i16  曲子
+SPC_ACTIVE_SKILL = 18    # i16  主动技能 ID
+SPC_FACE = 20            # u8[150] 战斗表情（battleface）ID 列表
+SPC_FACE_COUNT = 150
+SPC_STAR_NUM = 170       # i32  段位星数
+SPC_ACTIVE_LEVEL = 174   # u8   主动技能等级（>=1）
+SPC_PASSIVE_SKILL = 175  # i16[5] 被动技能 ID
+SPC_PASSIVE_LEVEL = 185  # u8[5]  被动技能等级
+SPC_MATCH_TIME = 190     # i32  匹配时间
+SPC_EQUIP_PASSIVE_TOP = 194  # u8  装备被动技能等级
+SPC_NAME = 195           # char[22] 名字（NUL 结尾）
+
+
+def build_player_contex(account_id: int = 0, name: str = "Painter", team_id: int = 1,
+                        head_id: int = 1, equip_id: int = 1, music_id: int = 0,
+                        active_skill: int = 0, passive_skill: int = 0,
+                        active_level: int = 1, passive_level: int = 1,
+                        star_num: int = 0, faces=None) -> bytes:
+    """构造 SPlayerContex（217 字节）。字段布局同客户端 `CGameScene:CreatePlayerContex`。"""
+    ctx = bytearray(SPC_SIZE)
+    ctx[SPC_ACCOUNT_ID:SPC_ACCOUNT_ID + 8] = (account_id & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+    ctx[SPC_TEAM_ID:SPC_TEAM_ID + 4] = (team_id & 0xFFFFFFFF).to_bytes(4, "little")
+    ctx[SPC_HEAD_ID:SPC_HEAD_ID + 2] = (head_id & 0xFFFF).to_bytes(2, "little")
+    ctx[SPC_EQUIP_ID:SPC_EQUIP_ID + 2] = (equip_id & 0xFFFF).to_bytes(2, "little")
+    ctx[SPC_MUSIC_ID:SPC_MUSIC_ID + 2] = (music_id & 0xFFFF).to_bytes(2, "little")
+    ctx[SPC_ACTIVE_SKILL:SPC_ACTIVE_SKILL + 2] = (active_skill & 0xFFFF).to_bytes(2, "little")
+    for i, f in enumerate(faces or []):
+        if i < SPC_FACE_COUNT:
+            ctx[SPC_FACE + i] = f & 0xFF
+    ctx[SPC_STAR_NUM:SPC_STAR_NUM + 4] = (star_num & 0xFFFFFFFF).to_bytes(4, "little")
+    ctx[SPC_ACTIVE_LEVEL] = active_level & 0xFF
+    ctx[SPC_PASSIVE_SKILL:SPC_PASSIVE_SKILL + 2] = (passive_skill & 0xFFFF).to_bytes(2, "little")
+    ctx[SPC_PASSIVE_LEVEL] = passive_level & 0xFF
+    ctx[SPC_EQUIP_PASSIVE_TOP] = 1
+    nb = name.encode("utf-8")[:21]
+    ctx[SPC_NAME:SPC_NAME + len(nb)] = nb
+    return bytes(ctx)
+
+
+def build_notify_player_create(object_id: int = 1, type_: int = 0,
+                               pos=(80, 80), name: str = "Painter",
+                               account_id: int = 0, team_id: int = 1,
+                               equip_id: int = 1, player_data: bytes = b"") -> bytes:
+    """
+    CF2C_NotifyPlayerCreate（Field 原生 #2，共 222 字节）：
+      u8 msgID=2, u8 objectID, u8 type(SetPlayerState), u8 posX, u8 posY,
+      0xD9 SPlayerContex。
+    """
+    body = bytearray([2, object_id & 0xFF, type_ & 0xFF, pos[0] & 0xFF, pos[1] & 0xFF])
+    if not player_data:
+        player_data = build_player_contex(account_id=account_id, name=name,
+                                          team_id=team_id, equip_id=equip_id)
+    body += player_data[:SPC_SIZE].ljust(SPC_SIZE, b"\x00")
+    return bytes(body)
+
+
+def build_notify_observed_player(account_id: int) -> bytes:
+    """CF2C_NotifyObservedPlayer（Field 原生 #22，共 9 字节）：+1 u64 accountID。
+    这是**观战**消息（handler 会 CGameMain::SetObserveGame(true)），不要对本机玩家发。"""
+    return bytes([22]) + (account_id & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
+
+
+def build_notify_player_data(object_id: int = 1, equip_id: int = 1, echo: int = 0,
+                             flag: int = 0, skill_value: int = 0,
+                             props=None) -> bytes:
+    """
+    CF2C_NotifyPlayerData（Field 原生 #11，共 101 字节）—— 让某个玩家进入“可玩”状态。
+    逆向自 handler `0x38a298`：GetCharacterByID → CGameAppClient::SetDirector(player)
+    （vtable+176）→ CPlayerClient::StartUp(equip) → DisableSendMsg(false) →
+    22 个 Simple32 属性 → InitSkillButton。**对哪个玩家发，镜头就切到谁**（本机只发自己）。
+    ```
+    +0  u8   msgID=11
+    +1  u8   objectID
+    +2  u16  equipID（StartUp 参数）
+    +4  u32  echo（handler 会原样回 5 字节 ack：[1][echo]）
+    +8  u8   flag（写到 render+36）
+    +9  u32  skill 相关（InitSkillButton）
+    +13 u32[22] Simple32 属性
+    ```
+    """
+    props = list(props) if props else [0] * 22
+    if len(props) < 22:
+        props += [0] * (22 - len(props))
+    b = bytearray([11, object_id & 0xFF])
+    b += (equip_id & 0xFFFF).to_bytes(2, "little")               # +2
+    b += (echo & 0xFFFFFFFF).to_bytes(4, "little")               # +4
+    b += bytes([flag & 0xFF])                                    # +8
+    b += (skill_value & 0xFFFFFFFF).to_bytes(4, "little")        # +9
+    for i in range(22):                                          # +13
+        b += (props[i] & 0xFFFFFFFF).to_bytes(4, "little")
+    return bytes(b)
+
+
+def build_notify_sys_score(entries, director_id: int = 0) -> bytes:
+    """
+    CF2C_NotifySysScore（Field 原生 #14）：+1 u16 directorID（0→用观察者）、+3 u32 count，
+    +7 count × {u16 objectID, u32 score}。客户端 `CGameMainLua:UpdateRank` 用它刷新右上角排行榜。
+    entries: [(objectID, score), ...]
+    """
+    b = bytearray([14])
+    b += (director_id & 0xFFFF).to_bytes(2, "little")
+    b += len(entries).to_bytes(4, "little")
+    for oid, score in entries:
+        b += (oid & 0xFFFF).to_bytes(2, "little")
+        b += (score & 0xFFFFFFFF).to_bytes(4, "little")
+    return bytes(b)
+
+
+def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> bytes:
+    """
+    `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, i32 x, i32 y`。
+    handler 调 `CGameScene::CreateItem(id, x, y, ctx)`。
+    `CItem::OnObjectCreated` 把 24B ctx 拷到 player+124；`CItemClient` 用 ctx[0:2](u16)
+    去 `CModelConfig(=map/mapitem.txt)::GetModelCon` 取模型 → 所以 **ctx[0:2] = mapitem.nModID**。
+    """
+    if ctx is None:
+        c = bytearray(24)
+        c[0:2] = (int(item_id) & 0xFFFF).to_bytes(2, "little")
+        ctx = bytes(c)
+    b = bytearray()
+    b += (int(item_id) & 0xFFFF).to_bytes(2, "little")
+    b += bytes(ctx[:24]).ljust(24, b"\x00")
+    b += int(x).to_bytes(4, "little", signed=True)
+    b += int(y).to_bytes(4, "little", signed=True)
+    return bytes(b)
+
+
+def build_notify_create_golds(objects) -> bytes:
+    """
+    CF2C_NotifyCreateGolds（Field 原生 #8）：服务端创建掉落物。
+    结构（逆自 handler 0x38860c）：`u8 msgID=8, i16 x, i16 y, u8 count,
+    count×u16 itemID, count×(i16 x, i16 y)`。
+    handler 调 `CGameScene::DropOut(pos, count, ids, positions)` → 每个 id 调 `CreateItem`。
+    objects: [(item_id, x, y), ...]；item_id 取 CModelConfig/mapitem 行（0=obj_001 金币）。
+    """
+    n = len(objects)
+    b = bytearray([8])
+    if not n:
+        b += (0).to_bytes(2, "little", signed=True)
+        b += (0).to_bytes(2, "little", signed=True)
+        b += bytes([0])
+        return bytes(b)
+    b += int(objects[0][1]).to_bytes(2, "little", signed=True)   # base x
+    b += int(objects[0][2]).to_bytes(2, "little", signed=True)   # base y
+    b += bytes([n & 0xFF])
+    for iid, _x, _y in objects:
+        b += (int(iid) & 0xFFFF).to_bytes(2, "little")
+    for _iid, x, y in objects:
+        b += int(x).to_bytes(2, "little", signed=True)
+        b += int(y).to_bytes(2, "little", signed=True)
+    return bytes(b)
+
+
+def build_notify_player_move_to(object_id: int, from_px=(0, 0), to_px=(0, 0),
+                                speed: int = 0) -> bytes:
+    """
+    CF2C_NotifyPlayerMoveTo（Field 原生 #4，共 7 字节）。
+    客户端解码（flags=0）：from=(16*a2[5]+8, 16*a2[6]+(a2[3]&0xF))，
+    to=FormatPixelToLogicCenter(16*a2[5], 16*a2[6]+16*a2[2])。坐标是**格索引**(0..119)。
+    """
+    fx, fy = from_px[0] & 0xFF, from_px[1] & 0xFF
+    ty = to_px[1] & 0xFF
+    b5 = fx
+    b6 = fy
+    b2 = (ty - fy) & 0xFF
+    b3 = ((speed & 0x0F) << 4)
+    b4 = (speed >> 4) & 0xFF
+    return bytes([4, object_id & 0x3F, b2, b3, b4, b5, b6])
+
+
+def build_notify_player_stop(object_id: int, px=(0, 0)) -> bytes:
+    """CF2C_NotifyPlayerStop（Field 原生 #5，共 4 字节）：+1 id, +2 pixelX, +3 pixelY。"""
+    return bytes([5, object_id & 0xFF, px[0] & 0xFF, px[1] & 0xFF])
