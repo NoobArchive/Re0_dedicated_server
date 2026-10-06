@@ -265,6 +265,7 @@ SESSIONS: dict[int, "FieldSession"] = {}
 # C2F（1 字节 ID）
 C2F_QUERY_JOIN_ROOM = 0
 C2F_NATIVE_MOVE_TO = 2      # CPlayerClient::SendMoveToMsg（15 字节）
+C2F_POS_SYNC = 3            # 位置/时间同步：[3][u16 x][u16 y][u32]（logic 像素，约 0.4s 一次）
 C2F_MANOR_UNIT = 4          # CPlayerClient::UpdateNodeValuation（[4][u8 x][u8 y][u8 valuation]）
 C2F_EXIT_ROOM = 5
 C2F_SEND_SCRIPTED_CMD = 7
@@ -483,6 +484,7 @@ class FieldSession:
         for uid in [u for u, (cx, cy) in self.exp_units.items()
                     if abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE]:
             del self.exp_units[uid]
+            log.info("conv=%08x PICK exp unit id=%d -> exp %d (+%d)", self.conv, uid, self.exp + EXP_MANOR_GAIN, EXP_MANOR_GAIN)
             self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
             self.gain_exp(EXP_MANOR_GAIN)
 
@@ -840,6 +842,12 @@ class FieldSession:
                 self.last_px = (cx, cy)
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
+        elif msg_id == C2F_POS_SYNC:
+            # [3][u16 x][u16 y][u32 t] —— 位置/时间同步（logic 像素）；用它更新玩家格坐标
+            if len(body) >= 4:
+                px = int.from_bytes(body[0:2], "little")
+                py = int.from_bytes(body[2:4], "little")
+                self.last_px = ((px // 16) & 0xFF, (py // 16) & 0xFF)
         elif msg_id == C2F_MANOR_UNIT:
             # C2F #4 = 客户端上报"已画的新地块" `[4][u8 x][u8 y][u8 val]`（稀疏，不用于分数）
             if len(payload) >= 4:
