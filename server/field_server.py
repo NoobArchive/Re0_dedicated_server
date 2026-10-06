@@ -265,8 +265,6 @@ def _load_skill_cd():
 
 
 SKILL_CD = _load_skill_cd()
-# 技能冷却用 constant.txt 的 `SkillCD`（=10000ms，10s）；skilllevel.txt 的 nCD 是另一套
-SKILL_CD_MS = 10000
 # F2C
 F2C_CHECK_CONNECT_REPLY = 18
 F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
@@ -795,7 +793,9 @@ class FieldSession:
             skill_id = body[2] if len(body) >= 3 else 0
             if not skill_id and len(body) >= 3:
                 skill_id = int.from_bytes(body[1:3], "little")
-            cd = SKILL_CD_MS   # constant.txt: SkillCD = 10000（10s）
+            # 技能 CD 用 skilllevel.txt 的 nCD（每个 skill×level 各自的值；constant.txt 的
+            # SkillCD/SkillSpeed/SkillTime 是旧单技能系统的残留，不用）
+            cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 15000
             log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms -> #19 broadcast, #20 later",
                      self.conv, skill_id, level, cd)
             # 广播给其他人看到技能动作（F2C #19）

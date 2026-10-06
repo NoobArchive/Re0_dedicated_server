@@ -50,6 +50,8 @@
   - **F2C #19 `CF2C_UseSkill`** = `[19][u8 objectID][u8 level][u16 skillID]` → `CPlayer::UseSkill(p, skillID, level, true)`（广播给别人看动作）。
   - **F2C #20 `CF2C_NotifyCooldownDone`** = `[20][u16 skillID]` → `ClearSkillCooldown`+`PostEndCooling`。**技能键默认 disabled**，客户端只会被 `#20` 启用（`CGameButton:PostEndCooling`）→ **开局要发一次 `#20`**，之后每次冷却到点再发。
   - **`#11 +8` = 主动技能等级**（handler 写 `fightcalc+36`；`CPlayer::UseSkill` 缺省等级取它；不填 → `GetSkill(id,0)` 找不到 → 技能放不出）。
+- **`SkillCD/SkillSpeed/SkillTime`（`constant.txt`）是旧版单技能系统的残留（那时只有"冲刺"），不要用**；
+  技能 CD 用 `skilllevel.txt` 的 `nCD`（每 skill×level 各自）。
 - **`ESimple32PropertyType`**（`CRegisterShellCommon::RegisterFunction` 0x3715aa 的 `RegistConstant`）：
   `0=PickUpCoin, 1=KillCount, 4=DeathCount, 5=MaxComboCount, `**`6=Exp, 7=Level`**`, 13=MaxAreaScore, 16=KillScore, 18=ComboScore`
   → 用 **F2C #23** 可推 `Exp`/`Level`（HUD 经验条/等级、升级特效由 `NotifySimple32PropertyChanged` 驱动）。
