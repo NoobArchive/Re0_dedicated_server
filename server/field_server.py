@@ -702,12 +702,13 @@ class FieldSession:
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
             self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
                                                      flag=skill_lvl, skill_value=skill_id))
-            # 技能键默认 disabled，需服务端发 #20 复位（PostEndCooling）才会启用
-            self.send_field(build_notify_cooldown_done(skill_id))
             # 设对局内经验/等级（eSPT32_Exp=6 / Level=7）。必须在 #11(SetDirector) 之后，
             # 否则 CPlayerClientLua:OnSetActiveSkill 因 self~=director 被忽略 → 技能等级显示为空。
+            # ⚠️ 升级路径会重置技能 CD，所以 #20 必须放在它后面。
             self.send_field(build_notify_property_change(6, 0))
             self.send_field(build_notify_property_change(7, 1))
+            # ★#20 放最后：清掉升级路径可能重置的技能 CD，并启用技能键（默认 disabled）
+            self.send_field(build_notify_cooldown_done(skill_id))
             # 测试服务端掉落物（#8 CreateGolds）：金币(item0) + 经验盒(item15，拾取涨经验)
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
