@@ -783,15 +783,18 @@ class FieldSession:
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         elif msg_id == C2F_USE_SKILL:
-            # [10][u8 level][u16 skillID][u16 x][u16 y][u16 tx][u16 ty][u32] —— 技能使用
+            # [10][u8 ?][u8 ?][u8 skillID][u16 x][u16 y][u16 tx][u16 ty][u32] —— 技能使用
+            # （实测 payload 0a 05 0006 c8034806... → skillID 在 body[2]=6）
             level = body[0] if len(body) >= 1 else 0
-            skill_id = int.from_bytes(body[1:3], "little") if len(body) >= 3 else 0
+            skill_id = body[2] if len(body) >= 3 else 0
+            if not skill_id and len(body) >= 3:
+                skill_id = int.from_bytes(body[1:3], "little")
             cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 10000
             log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms -> #19 broadcast, #20 later",
                      self.conv, skill_id, level, cd)
             # 广播给其他人看到技能动作（F2C #19）
             self.broadcast(build_notify_use_skill(self.object_id, level, skill_id), exclude_self=True)
-            # 到点给本机回 #20 复位技能键
+            # 到点给本机回 #20 复位技能键（skillID 必须正确，否则客户端 CD 清不掉 → 无法再用）
             self.skill_cd[skill_id] = now_ms() + cd
         elif msg_id == C2F_SEND_SCRIPTED_CMD:
             # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。方案B下客户端本地判死：
@@ -909,6 +912,7 @@ def main():
                     s._finish_match(0)
                 # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
                 for sid in [k for k, until in s.skill_cd.items() if now >= until]:
+                    log.info("conv=%08x skill CD done -> F2C #20 skillID=%d", s.conv, sid)
                     s.send_field(build_notify_cooldown_done(sid))
                     del s.skill_cd[sid]
             first = next((s for s in SESSIONS.values() if s.joined), None)
