@@ -646,6 +646,9 @@ class FieldSession:
             self.last_px = TEAM_SPAWNS[0]
             ctx = load_field_contex(account)
             equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
+            # 主动技能：ctx +18 = skillID, +174 = skillMaxLevel
+            skill_id = int.from_bytes(ctx[18:20], "little", signed=True) if len(ctx) >= 20 else 0
+            skill_lvl = ctx[174] if len(ctx) > 174 else 1
             self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
                                                        name="Painter", account_id=account,
                                                        team_id=1, equip_id=equip,
@@ -658,7 +661,10 @@ class FieldSession:
                                                        name="TeamAI_2", account_id=0,
                                                        team_id=3, equip_id=3))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
-            self.send_field(build_notify_player_data(object_id=1, equip_id=equip))
+            # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
+            #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
+            self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
+                                                     flag=skill_lvl, skill_value=skill_id))
             # 测试服务端掉落物（#8 CreateGolds）：在本机出生点放几个金币
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
