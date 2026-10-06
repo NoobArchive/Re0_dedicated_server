@@ -25,7 +25,9 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_set_rhythm_value, build_notify_manor_create,
                         build_notify_player_kill,
                         build_item_entry,
-                        build_notify_player_move_to, build_notify_player_stop, SPC_SIZE)
+                        build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
+                        build_notify_team_out, build_notify_property_change,
+                        build_notify_collide_drop_out, build_notify_collide_exp_unit)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
 SEND_OBSERVED = False
@@ -730,6 +732,8 @@ class FieldSession:
                     self.combo += 1
                     if self.combo > self.max_combo:
                         self.max_combo = self.combo
+                        # HUD 最高连击（F2C #23 → prop5）
+                        self.send_field(build_notify_property_change(5, self.max_combo))
                     self.combo_score += ratio_by_count(self.combo)
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
@@ -750,6 +754,12 @@ class FieldSession:
                     self.kill_score = self.kill_count * KILL_PRIZE   # 复刻 CPlayer::KilledByPlayer（GetPrize(4)=400）
                     log.info("conv=%08x C2F #7 ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
                              self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
+                    # 该 AI 所在队伍出局 → 对局中横幅提示（F2C #16 NotifyTeamOut）
+                    self.send_field(build_notify_team_out(
+                        TEAM_COLORS[oid - 1] if 1 <= oid <= len(TEAM_COLORS) else 0))
+                    # 把本机 HUD 的击杀数/击杀分推给客户端（F2C #23 NotifyPropertyChange → SetSimple32Property）
+                    self.send_field(build_notify_property_change(1, self.kill_count))
+                    self.send_field(build_notify_property_change(16, self.kill_score))
                     if {2, 3} <= AI_DEAD and not self.finished:
                         self._finish_match(2)
             elif b"@SCORE" in payload:

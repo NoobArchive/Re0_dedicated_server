@@ -665,6 +665,34 @@ def build_notify_sys_score(entries, director_id: int = 0) -> bytes:
     return bytes(b)
 
 
+def build_notify_property_change(index: int, value: int) -> bytes:
+    """CF2C_NotifyPropertyChange（Field 原生 #23，6 字节）：[u8 23][u8 propIndex][u32 value]。
+    客户端 handler 对本机 director 调 `CPlayer::SetSimple32Property(propIndex, value)`，
+    会触发 `NotifySimple32PropertyChanged` → 刷新 HUD。
+    属性号：0=PickUpCoin, 1=KillCount, 5=MaxComboCount, 16=KillScore, 17=AreaScore, 18=ComboScore。"""
+    return bytes([23, index & 0xFF]) + (value & 0xFFFFFFFF).to_bytes(4, "little")
+
+
+def build_notify_collide_drop_out(player_object_id: int, item_object_id: int) -> bytes:
+    """CF2C_NotifyCollideDropOut（Field 原生 #9，5 字节）：[u8 9][u16 playerObjID][u16 itemObjID]
+    → 拾取掉落物：`AddFlyEffect` + `CPlayer::OnCollideDropOut(player, item)`。"""
+    return (bytes([9]) + (player_object_id & 0xFFFF).to_bytes(2, "little")
+            + (item_object_id & 0xFFFF).to_bytes(2, "little"))
+
+
+def build_notify_collide_exp_unit(item_object_id: int, player_object_id: int) -> bytes:
+    """CF2C_NotifyCollideExpUnit（Field 原生 #26，4 字节）：[u8 26][u16 itemObjID][u8 playerID]
+    → 经验球拾取：`AddFlyEffect` + `CItem::OnCircle(item, nullptr, player)`。"""
+    return bytes([26]) + (item_object_id & 0xFFFF).to_bytes(2, "little") + bytes([player_object_id & 0xFF])
+
+
+def build_notify_team_out(color: int) -> bytes:
+    """CF2C_NotifyTeamOut（Field 原生 #16，2 字节）：[u8 16][u8 color]
+    → 客户端 `CNotifyTeamOut:OnNetReply` → `COutInfoWnd:ShowInfo(color)`（出局横幅，3 秒）。
+    color = 队伍颜色（1/3/7）。"""
+    return bytes([16, color & 0xFF])
+
+
 def build_notify_set_rhythm_value(object_id: int, value: int) -> bytes:
     """
     CF2C_NotifySetRhythmValue（Field 原生 #7，共 4 字节）：

@@ -35,6 +35,15 @@
   （连击/最高连击/连击分/击杀数/击杀分/击杀明细/节奏计数）并在 `C2F #0 QueryJoinRoom`（新一局）调用；
   否则第二局起分数会持续累加。`AI_DEAD` 仍由 `territory_reset()` 清理。
 
+### Field：对局中队伍出局提示 + HUD 属性下发（#16 / #23）
+- **F2C #16 `CNotifyTeamOut`**（`[u8 16][u8 color]` → `COutInfoWnd:ShowInfo(color)`）：某 AI 队伍出局时下发横幅。
+- **F2C #23 `CNotifyPropertyChange`**（`[u8 23][u8 propIndex][u32 value]`）：handler 对**本机 director** 调
+  `CPlayer::SetSimple32Property` → 触发 `NotifySimple32PropertyChanged` → **刷 HUD**。击杀时推
+  `prop1=KillCount`、`prop16=KillScore`；最高连击刷新时推 `prop5=MaxComboCount`。
+  （属性号：0=PickUpCoin, 1=KillCount, 5=MaxComboCount, 16=KillScore, 17=AreaScore, 18=ComboScore。）
+- 备好拾取消息（builder）：**#9 `CNotifyCollideDropOut`**（`[9][u16 playerObjID][u16 itemObjID]`）、
+  **#26 `CNotifyCollideExpUnit`**（`[26][u16 itemObjID][u8 playerID]`）。
+
 ---
 
 ## 2026-10-05
