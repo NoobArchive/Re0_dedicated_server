@@ -400,6 +400,18 @@ class FieldSession:
         if {2, 3} <= AI_DEAD and not self.finished:
             self._finish_match(2)
 
+    def _reset_match_state(self):
+        """新一局：清空本局计分/节奏/击杀明细（同一 conv 的 FieldSession 会被多局复用）。"""
+        self.combo = 0
+        self.max_combo = 0
+        self.combo_score = 0
+        self.kill_count = 0
+        self.kill_score = 0
+        self.battle_kills = {}
+        self.rhythm_counts = [0, 0, 0, 0]
+        self.rhythm = 0
+        self.client_stru = {}
+
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
         import json
@@ -661,6 +673,7 @@ class FieldSession:
             self.join_ms = now_ms()
             self.joined = True
             territory_reset()
+            self._reset_match_state()
             self.broadcast_score()
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 local+teammate + #11 PlayerData(equip=%d)",
                      len(succeed), equip)

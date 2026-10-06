@@ -27,6 +27,14 @@
 - 诊断日志：`@SCORE`（s/p 原始值）、`@RHYTHM`、`MATCH FINISHED`（area/kill/combo/maxCombo/all）。
 - 注：`CPlayerBaseData:GetArea()`（偏移 273）是**玩家资料「大区」u8**，**不是对局领地面积**，勿再用。
 
+### Field：修结算解析崩溃 + 每局计分重置
+- **修 `#27` 字段顺序 bug**：客户端 `OnUnpack` 先读 **两个 u32 计数**（`nBattleInfoCount`、`nSettlementTeamCount`），
+  之后才读 `battleInfo` 数组、再读 `teams` 数组。上一版把 `battleInfo` **数组**写在了两个计数**之间** → 客户端解析错位
+  → 完胜 / 自杀出局 / 倒计时 三种结束**结算全部异常**。已按正确顺序（两计数 → battleInfo → teams）修正。
+- **每局计分重置**：`FieldSession` 会在同一 `conv` 上被**多局复用**，新增 `_reset_match_state()`
+  （连击/最高连击/连击分/击杀数/击杀分/击杀明细/节奏计数）并在 `C2F #0 QueryJoinRoom`（新一局）调用；
+  否则第二局起分数会持续累加。`AI_DEAD` 仍由 `territory_reset()` 清理。
+
 ---
 
 ## 2026-10-05

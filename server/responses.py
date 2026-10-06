@@ -448,9 +448,12 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
         b.u32(0); b.u32(0); b.u8(0)   # maxCombo, totle, evaluate
         for _ in range(4):            # aryCount[eVal_Count=4]
             b.u32(0)
-    # battleInfo（击杀明细；结算「击杀次数/被击杀次数」靠它）
+    # ⚠️ 客户端 `OnUnpack` 先读 **两个 u32 计数**（nBattleInfoCount、nSettlementTeamCount），
+    #    之后才读 battleInfo 数组、再读 teams 数组——顺序不能错。
     battle_info = battle_info or []
+    teams = teams or []
     b.u32(len(battle_info))
+    b.u32(len(teams))
     for e in battle_info:
         b.fixed_str(e.get("killer_name", ""), CHARNAME_BYTE_SIZE + 1)
         b.fixed_str(e.get("deader_name", ""), CHARNAME_BYTE_SIZE + 1)
@@ -461,9 +464,6 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
         b.u64(e.get("deader_account", 0))
         b.u16(e.get("killer_object", 0))
         b.u16(e.get("deader_object", 0))
-    # settlementTeams
-    teams = teams or []
-    b.u32(len(teams))
     for players in teams:
         b.u32(len(players))
         for p in players:
