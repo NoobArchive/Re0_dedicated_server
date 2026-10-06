@@ -12,7 +12,7 @@
 
 ### ★方案C 落地：客户端上报领地格（`C2F #12`）+ 服务端 `TERRITORY` 改为"照抄"
 - **客户端 `.so` 新补丁**（在方案B + 拾取补丁之上；产物 `native_Gamma/libShellClient.patchedC2.so`，
-  md5 `ee6dd265a3e2ef64e0e5163ef17d0fb2`；APK `re0_1.3.3_territory.apk`）：
+  md5 `41e8b53bbea23cdb42a1448aaba1e390`；APK `re0_1.3.3_territory.apk`）：
   - 钩 `CManor::OnAddUnit` `0x33dfd0`、`CManor::OnRemoveUnit` `0x33e138`（格子进/出本机领地 → 写入待发缓冲），
     `CGameConnToField::OnTick` `0x388b14`（**限速排空**：每 tick ≤4 批），
     `CGameConnToField::SendShellMsg(pair const&,u32)` `0x3887bc`（Lua 协议发送前**全量排空**，≤24 批）。
@@ -30,12 +30,14 @@
   格子数据存于 `PB+0`，而 flush 从 `PB+0xC4`（头部之后）发出 → 服务端收到**全 0 格**（表现为"围圈吃水晶不生效、
   领地其实从未更新"）；已改为**头部在 `PB+0`、格子从 `PB+2` 起**，flush 直接发 `PB`。两处均已用
   **Unicorn 全链路模拟**（含模拟 ASLR 基址 ≠0）验证。
-- **v4：掉线修复 + 结算完整**（当前 md5 `ee6dd265a3e2ef64e0e5163ef17d0fb2`）：
+- **v4：掉线修复 + 结算完整**（当前 md5 `41e8b53bbea23cdb42a1448aaba1e390`）：
   ① **限速排空**：格子改写入 64KB 大缓冲，`OnTick` 每 tick 只发 ≤4 批（每批 ≤255 格）；**任何 Lua 协议发送前**
   （`0x3887bc` 钩）把待发格全量排空（≤24 批）→ `@ENEMYOUT/@SELFOUT/@SCORE` 之前必定完成领地同步。
   修掉了"大范围占领后片刻开始掉线、无尽重连"（实测旧版一次填充 1ms 内发 24+ 条、整局 2342 条 → KCP 风暴）。
   ② **结算/排行榜体积分优先取服务端精确领地** `territory_score(0)`（`@SCORE` 兜底），配合①使
   **"最后一次圈地的分数"必定计入结算**（此前取自最多滞后 1s 的 `@SCORE` → 漏最后一圈）。
+  ③ 新增**进房成功**（`0x388c4c`）钩子：清空待发缓冲，避免上一局残留格排进新一局。
+  以上全部经 **Unicorn 模拟**验证（11 项：分批/限速/排空/上限/进房清空/ASLR 基址）。
 - 另：`check_exp_pickup` 的"领地覆盖吃水晶"判定由 3×3 实心恢复为**单格覆盖**（领地已精确上报，无需再防幽灵长条）；
   `#12` 首批日志增加 `sample=… px=…` 便于核对坐标。注：游戏实际从 `files/modules/libShellClient.so` 加载
   （启动时自 APK 复制），换包后删该文件可强制刷新。
