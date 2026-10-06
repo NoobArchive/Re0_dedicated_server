@@ -697,9 +697,6 @@ class FieldSession:
             self.send_field(build_notify_player_create(object_id=3, pos=TEAM_SPAWNS[2],
                                                        name="TeamAI_2", account_id=0,
                                                        team_id=3, equip_id=3))
-            # 先设对局内经验/等级（eSPT32_Exp=6 / Level=7），再 #11（InitSkillButton 读等级算技能等级）
-            self.send_field(build_notify_property_change(6, 0))
-            self.send_field(build_notify_property_change(7, 1))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
@@ -707,6 +704,10 @@ class FieldSession:
                                                      flag=skill_lvl, skill_value=skill_id))
             # 技能键默认 disabled，需服务端发 #20 复位（PostEndCooling）才会启用
             self.send_field(build_notify_cooldown_done(skill_id))
+            # 设对局内经验/等级（eSPT32_Exp=6 / Level=7）。必须在 #11(SetDirector) 之后，
+            # 否则 CPlayerClientLua:OnSetActiveSkill 因 self~=director 被忽略 → 技能等级显示为空。
+            self.send_field(build_notify_property_change(6, 0))
+            self.send_field(build_notify_property_change(7, 1))
             # 测试服务端掉落物（#8 CreateGolds）：金币(item0) + 经验盒(item15，拾取涨经验)
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
