@@ -554,14 +554,15 @@ class FieldSession:
         px, py = self.last_px
 
         def _mine(cx, cy):
-            # 要求"实心"：本格 + 上下左右四邻格都属于自己 —— 过滤掉服务端算出来的单格宽幽灵长条
-            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-                x, y = cx + dx, cy + dy
-                if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
-                    return False
-                v = TERRITORY[y * MANOR_W + x]
-                if v == 0xFF or (v >> 4) != self.manor_index:
-                    return False
+            # 要求 3×3 全属于自己 —— 严格过滤服务端"单格宽幽灵长条/斜角细线"（只有真·面状领地才吃水晶）
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    x, y = cx + dx, cy + dy
+                    if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
+                        return False
+                    v = TERRITORY[y * MANOR_W + x]
+                    if v == 0xFF or (v >> 4) != self.manor_index:
+                        return False
             return True
 
         for uid in [u for u, (cx, cy) in self.exp_units.items()
@@ -580,8 +581,7 @@ class FieldSession:
             self.level = lvl
             log.info("conv=%08x LEVEL UP -> %d (exp=%d)", self.conv, lvl, self.exp)
             self.send_field(build_notify_property_change(7, lvl))    # eSPT32_Level=7
-            # 升级路径会重置技能 CD → 补发 #20（同 join）
-            self.send_field(build_notify_cooldown_done(self.skill_id))
+            # ⚠️ 不要在这里补 #20：那会让技能 CD 立刻结束、效果叠加。升级只更新等级/技能等级显示。
 
     def _reset_match_state(self):
         """新一局：清空本局计分/节奏/击杀明细（同一 conv 的 FieldSession 会被多局复用）。"""
@@ -735,7 +735,9 @@ class FieldSession:
                 area = (getattr(self, "client_stru", None) or {}).get("area") or territory_score(0)
                 sc = area + self.kill_score + self.combo_score
             else:
-                sc = 0 if (i + 1) in AI_DEAD else territory_score(i)
+                # 队伍分数：只有"全队成员都死"才归 0（单个队员死了不归 0；幽灵领地也不再清零）
+                dead = all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i]) if i < len(TEAM_MEMBER_OIDS) else False
+                sc = 0 if dead else territory_score(i)
             entries.append((i + 1, sc))
         self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
                        exclude_self=False)
