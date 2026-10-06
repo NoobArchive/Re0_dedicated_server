@@ -62,6 +62,8 @@ PICK_EXP_RANGE = 3          # 拾取范围（格）
 EXP_UNIT_ID_BASE = 1000     # 服务端自己指定的 unit objectID 基
 # config/explevel.txt 的 wholeExp（累计经验 → 等级）：
 EXP_LEVELS = (0, 200, 600, 1200, 2000, 3000, 4200, 5600, 7200, 9000)
+# constant.txt Rebirth = 3000：死亡后重生倒计时（ms）
+REBIRTH_MS = 3000
 
 
 def exp_to_level(exp: int) -> int:
@@ -346,6 +348,8 @@ class FieldSession:
         self.exp = 0                    # 对局内累计经验
         self.level = 1                  # 对局内等级
         self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
+        self.dead = False               # 本机是否处于死亡/等待重生
+        self.respawn_at = 0             # 重生时刻 now_ms()
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -476,6 +480,21 @@ class FieldSession:
         if {2, 3} <= AI_DEAD and not self.finished:
             self._finish_match(2)
 
+    def respawn(self):
+        """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
+        self.dead = False
+        self.last_px = TEAM_SPAWNS[0]
+        ctx = load_field_contex(self.account)
+        equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
+        lvl = ctx[174] if len(ctx) > 174 else 1
+        self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
+                                                   name="Painter", account_id=self.account,
+                                                   team_id=1, equip_id=equip, player_data=ctx))
+        self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
+                                                 flag=lvl, skill_value=self.skill_id))
+        self.send_field(build_notify_cooldown_done(self.skill_id))
+        log.info("conv=%08x RESPAWN at %s", self.conv, self.last_px)
+
     def check_exp_pickup(self):
         """经验水晶拾取：(a) 玩家距 ≤PickExpRange 格，或 (b) 水晶所在格已被自己领地覆盖
         （圈地吃水晶）→ 发 #26 并加经验。"""
@@ -529,6 +548,8 @@ class FieldSession:
         self.exp = 0
         self.level = 1
         self.exp_units = {}
+        self.dead = False
+        self.respawn_at = 0
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
@@ -918,8 +939,12 @@ class FieldSession:
             #   本机死亡 → "@SELFOUT"；某个敌方(AI)死亡 → "@ENEMYOUT <objectID>"。
             import re
             if b"@SELFOUT" in payload:
-                log.info("conv=%08x C2F #7 SELFOUT (own team out)", self.conv)
-                self._finish_match(3, self_out=True)
+                # 方案B + **重生 B**：本机死亡 ≠ 队伍出局 —— 进入重生 CD（constant.txt Rebirth=3000ms），
+                # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（暂仅在敌方全灭=完胜时结算）。
+                self.dead = True
+                self.respawn_at = now_ms() + REBIRTH_MS
+                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (队友若存活则队伍不出局)",
+                         self.conv, REBIRTH_MS)
             elif b"@ENEMYOUT" in payload:
                 mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
                 oid = int(mm.group(1)) if mm else 0
@@ -1034,6 +1059,9 @@ def main():
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished and (now - s.join_ms) >= MATCH_LIMIT_MS:
                     s._finish_match(0)
+                # 重生倒计时到点 → 复活
+                if s.joined and not s.finished and s.dead and now >= s.respawn_at:
+                    s.respawn()
                 # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
                 for sid in [k for k, until in s.skill_cd.items() if now >= until]:
                     log.info("conv=%08x skill CD done -> F2C #20 skillID=%d", s.conv, sid)
