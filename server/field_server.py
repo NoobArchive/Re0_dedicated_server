@@ -28,7 +28,8 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
                         build_notify_team_out, build_notify_property_change,
                         build_notify_collide_drop_out, build_notify_collide_exp_unit,
-                        build_notify_cooldown_done, build_notify_use_skill)
+                        build_notify_cooldown_done, build_notify_use_skill,
+                        build_notify_exp_manor_create)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
 SEND_OBSERVED = False
@@ -52,6 +53,41 @@ MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=30000
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
+
+# ---- 经验地块（config/constant.txt: ExpManorCount/ExpManorGainExp/ExpManorSpace/PickExpRange）----
+EXP_MANOR_COUNT = 60        # 经验地块（水晶）数量
+EXP_MANOR_GAIN = 100        # 每个增加的经验
+EXP_MANOR_SPACE = 3         # 水晶间距（格）
+PICK_EXP_RANGE = 3          # 拾取范围（格）
+EXP_UNIT_ID_BASE = 1000     # 服务端自己指定的 unit objectID 基
+# config/explevel.txt 的 wholeExp（累计经验 → 等级）：
+EXP_LEVELS = (0, 200, 600, 1200, 2000, 3000, 4200, 5600, 7200, 9000)
+
+
+def exp_to_level(exp: int) -> int:
+    """累计经验 → 对局内等级（explevel.txt 的 wholeExp 阈值，1..10）。"""
+    lvl = 1
+    for i, th in enumerate(EXP_LEVELS, start=1):
+        if exp >= th:
+            lvl = i
+    return lvl
+
+
+def build_exp_units():
+    """按 EXP_MANOR_SPACE 铺经验水晶（返回 [(id, cx, cy), ...]）。"""
+    step = max(8, (MANOR_W - 20) // max(1, int(EXP_MANOR_COUNT ** 0.5)))
+    units = []
+    uid = EXP_UNIT_ID_BASE
+    cy = 12
+    while cy < MANOR_H - 12 and len(units) < EXP_MANOR_COUNT:
+        cx = 12
+        while cx < MANOR_W - 12 and len(units) < EXP_MANOR_COUNT:
+            units.append((uid, cx, cy))
+            uid += 1
+            cx += step
+        cy += step
+    return units
+
 
 # ---- 计分（复刻原版 CPlayer 逻辑；表来自 APK assets/config 归档里的 prize.txt）----
 # CPlayer::NotifyRhythm：val==Fault(3) → 连击清零，否则连击+1；每次判定 ComboScore += GetRatioByCount(combo)
@@ -305,6 +341,10 @@ class FieldSession:
         self.kill_score = 0             # 击杀分
         self.battle_kills = {}          # 本局击杀明细 {被击杀AI的objectID: 次数}
         self.skill_cd = {}              # 技能冷却：{skillID: 到期 now_ms}
+        self.skill_id = 0               # 本机主动技能 ID（join 时从 ctx 取）
+        self.exp = 0                    # 对局内累计经验
+        self.level = 1                  # 对局内等级
+        self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -435,6 +475,28 @@ class FieldSession:
         if {2, 3} <= AI_DEAD and not self.finished:
             self._finish_match(2)
 
+    def check_exp_pickup(self):
+        """经验水晶拾取：玩家格坐标与水晶距离 ≤ PickExpRange → 发 #26 并加经验。"""
+        if not self.exp_units:
+            return
+        px, py = self.last_px
+        for uid in [u for u, (cx, cy) in self.exp_units.items()
+                    if abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE]:
+            del self.exp_units[uid]
+            self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
+            self.gain_exp(EXP_MANOR_GAIN)
+
+    def gain_exp(self, amount: int):
+        self.exp += amount
+        self.send_field(build_notify_property_change(6, self.exp))   # eSPT32_Exp=6
+        lvl = exp_to_level(self.exp)
+        if lvl != self.level:
+            self.level = lvl
+            log.info("conv=%08x LEVEL UP -> %d (exp=%d)", self.conv, lvl, self.exp)
+            self.send_field(build_notify_property_change(7, lvl))    # eSPT32_Level=7
+            # 升级路径会重置技能 CD → 补发 #20（同 join）
+            self.send_field(build_notify_cooldown_done(self.skill_id))
+
     def _reset_match_state(self):
         """新一局：清空本局计分/节奏/击杀明细（同一 conv 的 FieldSession 会被多局复用）。"""
         self.combo = 0
@@ -447,6 +509,9 @@ class FieldSession:
         self.rhythm = 0
         self.client_stru = {}
         self.skill_cd = {}
+        self.exp = 0
+        self.level = 1
+        self.exp_units = {}
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
@@ -705,10 +770,18 @@ class FieldSession:
             # 设对局内经验/等级（eSPT32_Exp=6 / Level=7）。必须在 #11(SetDirector) 之后，
             # 否则 CPlayerClientLua:OnSetActiveSkill 因 self~=director 被忽略 → 技能等级显示为空。
             # ⚠️ 升级路径会重置技能 CD，所以 #20 必须放在它后面。
+            self.skill_id = skill_id
             self.send_field(build_notify_property_change(6, 0))
             self.send_field(build_notify_property_change(7, 1))
             # ★#20 放最后：清掉升级路径可能重置的技能 CD，并启用技能键（默认 disabled）
             self.send_field(build_notify_cooldown_done(skill_id))
+            # 经验地块（#25）：服务端指定 unit id，拾取由服务端判 #26
+            self.exp_units = {uid: (cx, cy) for (uid, cx, cy) in build_exp_units()}
+            self.exp = 0
+            self.level = 1
+            self.send_field(build_notify_exp_manor_create(
+                [(uid, cx, cy) for uid, (cx, cy) in self.exp_units.items()]))
+            log.info("-> F2C #25 NotifyExpManorCreate x%d", len(self.exp_units))
             # 测试服务端掉落物（#8 CreateGolds）：金币(item0) + 经验盒(item15，拾取涨经验)
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
@@ -903,6 +976,7 @@ def main():
     SESSIONS.clear()
     sock.settimeout(0.01)   # 短超时：让 #17 发送队列能按节奏摊开 + kcp.update 更频繁（稳 ping）
     last_bc = 0
+    last_exp_chk = 0
     while True:
         now = now_ms()
         # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
@@ -910,6 +984,12 @@ def main():
             if sess.joined:
                 sess.drain_outbox(24)
                 sess.kcp.update(now)
+        # 经验水晶拾取检测（~5Hz）
+        if now - last_exp_chk >= 200:
+            last_exp_chk = now
+            for s in list(SESSIONS.values()):
+                if s.joined and not s.finished:
+                    s.check_exp_pickup()
         if now - last_bc >= 1000:
             last_bc = now
             # 对局倒计时：到点 → 结算（类型 0=时间到）。这是最可靠的结束条件。

@@ -700,6 +700,22 @@ def build_notify_cooldown_done(skill_id: int) -> bytes:
     return bytes([20]) + (skill_id & 0xFFFF).to_bytes(2, "little")
 
 
+def build_notify_exp_manor_create(units) -> bytes:
+    """CF2C_NotifyExpManorCreate（Field 原生 #25）：
+      `[u8 25][u32 count][count×u16 id][count×u32 pos]`，pos = logic 像素 `(i16 x, i16 y)`。
+    客户端 handler → `CGameScene::CreatExpUnit(id, pos)`（模型 15=经验盒）。
+    与 `#8` 不同，**unit 的 objectID 由服务端指定**，因此服务端能精确发 `#26` 拾取。
+    units: [(id, cx, cy), ...]（cx/cy 为格子坐标）。"""
+    units = list(units)
+    b = bytearray([25])
+    b += len(units).to_bytes(4, "little")
+    for uid, _cx, _cy in units:
+        b += (uid & 0xFFFF).to_bytes(2, "little")
+    for _uid, cx, cy in units:
+        b += struct.pack("<hh", cx * 16 + 8, cy * 16 + 8)
+    return bytes(b)
+
+
 def build_notify_team_out(color: int) -> bytes:
     """CF2C_NotifyTeamOut（Field 原生 #16，2 字节）：[u8 16][u8 color]
     → 客户端 `CNotifyTeamOut:OnNetReply` → `COutInfoWnd:ShowInfo(color)`（出局横幅，3 秒）。
