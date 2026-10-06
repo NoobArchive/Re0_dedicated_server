@@ -686,6 +686,13 @@ def build_notify_collide_exp_unit(item_object_id: int, player_object_id: int) ->
     return bytes([26]) + (item_object_id & 0xFFFF).to_bytes(2, "little") + bytes([player_object_id & 0xFF])
 
 
+def build_notify_cooldown_done(skill_id: int) -> bytes:
+    """CF2C_NotifyCooldownDone（Field 原生 #20，3 字节）：[u8 20][u16 skillID]。
+    → `CFightCalculator::ClearSkillCooldown` + app vtable+220（`PostEndCooling` 重新启用技能键）。
+    技能键默认 disabled，必须收到它才会被启用。"""
+    return bytes([20]) + (skill_id & 0xFFFF).to_bytes(2, "little")
+
+
 def build_notify_team_out(color: int) -> bytes:
     """CF2C_NotifyTeamOut（Field 原生 #16，2 字节）：[u8 16][u8 color]
     → 客户端 `CNotifyTeamOut:OnNetReply` → `COutInfoWnd:ShowInfo(color)`（出局横幅，3 秒）。

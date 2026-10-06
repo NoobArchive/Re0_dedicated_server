@@ -27,7 +27,8 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
                         build_notify_team_out, build_notify_property_change,
-                        build_notify_collide_drop_out, build_notify_collide_exp_unit)
+                        build_notify_collide_drop_out, build_notify_collide_exp_unit,
+                        build_notify_cooldown_done)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
 SEND_OBSERVED = False
@@ -622,6 +623,9 @@ class FieldSession:
             return
         msg_id = payload[0]
         body = payload[1:]
+        # 调试：记录所有 C2F（找技能/碰撞等未识别消息）。看够了可删。
+        if msg_id not in (2, 3):      # #2 移动 / #3 位置流 太频繁，默认静音
+            log.info("C2F #%d len=%d payload=%s", msg_id, len(payload), payload[:40].hex())
         if msg_id == C2F_CHECK_CONNECT:
             # 客户端(重)连接 = 新一局：解除"结算后停止发送"的封印，否则 #18 会被跳过 → 永远进不去
             self.finished = False
@@ -665,6 +669,8 @@ class FieldSession:
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
             self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
                                                      flag=skill_lvl, skill_value=skill_id))
+            # 技能键默认 disabled，需服务端发 #20 复位（PostEndCooling）才会启用
+            self.send_field(build_notify_cooldown_done(skill_id))
             # 测试服务端掉落物（#8 CreateGolds）：在本机出生点放几个金币
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
