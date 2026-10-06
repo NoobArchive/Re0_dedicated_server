@@ -64,6 +64,11 @@ EXP_UNIT_ID_BASE = 1000     # 服务端自己指定的 unit objectID 基
 EXP_LEVELS = (0, 200, 600, 1200, 2000, 3000, 4200, 5600, 7200, 9000)
 # constant.txt Rebirth = 3000：死亡后重生倒计时（ms）
 REBIRTH_MS = 3000
+# 队伍与成员命名（A=我们，B/C=对手；每队 2 人）：TEAM_NAMES[team][member]
+TEAM_NAMES = (("A1", "A2"), ("B1", "B2"), ("C1", "C2"))
+# team -> 成员 objectID（我们的 1 是真人，A2=4；B1=2,B2=5；C1=3,C2=6）
+TEAM_MEMBER_OIDS = ((1, 4), (2, 5), (3, 6))
+ENEMY_TEAMS = (1, 2)
 
 
 def exp_to_level(exp: int) -> int:
@@ -350,6 +355,8 @@ class FieldSession:
         self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
         self.dead = False               # 本机是否处于死亡/等待重生
         self.respawn_at = 0             # 重生时刻 now_ms()
+        self.dead_until = {}            # 敌方 AI 死亡→重生时刻 {oid: now_ms}
+        self.teams_out = set()          # 已出局的队伍索引
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -480,6 +487,40 @@ class FieldSession:
         if {2, 3} <= AI_DEAD and not self.finished:
             self._finish_match(2)
 
+    def on_enemy_killed(self, oid: int):
+        """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。"""
+        self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
+        self.kill_count = sum(self.battle_kills.values())
+        self.kill_score = self.kill_count * KILL_PRIZE
+        if oid in self.dead_until:
+            return                                  # 同一次死亡重复上报
+        self.dead_until[oid] = now_ms() + REBIRTH_MS
+        AI_DEAD.add(oid)
+        self.send_field(build_notify_property_change(1, self.kill_count))
+        self.send_field(build_notify_property_change(16, self.kill_score))
+        log.info("conv=%08x ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
+                 self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
+        for team, members in enumerate(TEAM_MEMBER_OIDS):
+            if oid in members and all(m in self.dead_until for m in members):
+                if team in ENEMY_TEAMS and team not in self.teams_out:
+                    self.teams_out.add(team)
+                    color = TEAM_COLORS[team] if team < len(TEAM_COLORS) else 0
+                    log.info("conv=%08x TEAM OUT team=%d color=%d", self.conv, team, color)
+                    self.send_field(build_notify_team_out(color))
+                    if all(t in self.teams_out for t in ENEMY_TEAMS) and not self.finished:
+                        self._finish_match(2)       # 敌方全灭 → 完胜
+
+    def _respawn_ai(self, oid: int):
+        for team, members in enumerate(TEAM_MEMBER_OIDS):
+            if oid in members:
+                idx = list(members).index(oid)
+                sx, sy = TEAM_SPAWNS[team]
+                self.send_field(build_notify_player_create(
+                    object_id=oid, pos=(min(MANOR_W - 1, sx + 2 + 3 * idx), sy),
+                    name=TEAM_NAMES[team][idx], account_id=0, team_id=team + 1, equip_id=2 + team))
+                log.info("conv=%08x RESPAWN AI oid=%d (team=%d)", self.conv, oid, team)
+                return
+
     def respawn(self):
         """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
         self.dead = False
@@ -509,10 +550,15 @@ class FieldSession:
         px, py = self.last_px
 
         def _mine(cx, cy):
-            if not (0 <= cx < MANOR_W and 0 <= cy < MANOR_H):
-                return False
-            v = TERRITORY[cy * MANOR_W + cx]
-            return v != 0xFF and (v >> 4) == self.manor_index
+            # 要求"实心"：本格 + 上下左右四邻格都属于自己 —— 过滤掉服务端算出来的单格宽幽灵长条
+            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                x, y = cx + dx, cy + dy
+                if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
+                    return False
+                v = TERRITORY[y * MANOR_W + x]
+                if v == 0xFF or (v >> 4) != self.manor_index:
+                    return False
+            return True
 
         for uid in [u for u, (cx, cy) in self.exp_units.items()
                     if (abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE)
@@ -550,6 +596,8 @@ class FieldSession:
         self.exp_units = {}
         self.dead = False
         self.respawn_at = 0
+        self.dead_until = {}
+        self.teams_out = set()
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
@@ -571,7 +619,8 @@ class FieldSession:
                 my_name = nm
             my_head = int.from_bytes(ctx[12:14], "little", signed=True)
             my_equip = int.from_bytes(ctx[14:16], "little", signed=True)
-        labels = [my_name, "TeamAI_1", "TeamAI_2"]
+        labels = [TEAM_NAMES[0][0] if i == 0 else TEAM_NAMES[i][0] for i in range(len(TEAM_SPAWNS))]
+        labels[0] = my_name
         # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
         battle_info = []
         for _oid, _cnt in sorted(self.battle_kills.items()):
@@ -582,8 +631,8 @@ class FieldSession:
                 "killer_account": self.account, "deader_account": 0,
                 "killer_object": self.object_id, "deader_object": _oid,
             })
-        # 每队 2 人（第二人名字与 #2 里注册的 TeamAI_xb 一致；分数记在队的第二格上）
-        second = ["TeamAI_1b", "TeamAI_2b", "TeamAI_3b"]
+        # 每队 2 人（第二人名字与 #2 里注册的 TEAM_NAMES[team][1] 一致；分数记在第一格）
+        second = [TEAM_NAMES[i][1] for i in range(len(TEAM_SPAWNS))]
         teams = [[
             {"account_id": (self.account if i == 0 else 0),
              "name": labels[i] if i < len(labels) else f"AI{i}",
@@ -804,19 +853,12 @@ class FieldSession:
                                                        team_id=1, equip_id=equip,
                                                        player_data=ctx))
             # 占位队友（id=2/3，AI，account=0，分别放到队伍1/2的出生点，验证三队名牌）
-            self.send_field(build_notify_player_create(object_id=2, pos=TEAM_SPAWNS[1],
-                                                       name="TeamAI_1", account_id=0,
-                                                       team_id=2, equip_id=2))
-            self.send_field(build_notify_player_create(object_id=3, pos=TEAM_SPAWNS[2],
-                                                       name="TeamAI_2", account_id=0,
-                                                       team_id=3, equip_id=3))
-            # 每队再补一个 AI（id=4/5/6，与上面同队）：每队 2 人 —— 单人死了队友还活着 → 不算出局，
-            # 才能测"重生倒计时→复活"。名字与结算 teams 里的第二人一致（TeamAI_xb）。
-            for _i, _oid in enumerate((4, 5, 6)):
-                _sx, _sy = TEAM_SPAWNS[_i]
+            # 各队第 1 个 AI（B1=2, C1=3）+ 各队第 2 人（A2=4, B2=5, C2=6）
+            for _oid, _team, _idx in ((2, 1, 0), (3, 2, 0), (4, 0, 1), (5, 1, 1), (6, 2, 1)):
+                _sx, _sy = TEAM_SPAWNS[_team]
                 self.send_field(build_notify_player_create(
-                    object_id=_oid, pos=(min(MANOR_W - 1, _sx + 3), _sy),
-                    name=f"TeamAI_{_i + 1}b", account_id=0, team_id=_i + 1, equip_id=2 + _i))
+                    object_id=_oid, pos=(min(MANOR_W - 1, _sx + 2 + 3 * _idx), _sy),
+                    name=TEAM_NAMES[_team][_idx], account_id=0, team_id=_team + 1, equip_id=2 + _team))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
@@ -949,20 +991,7 @@ class FieldSession:
                 mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
                 oid = int(mm.group(1)) if mm else 0
                 if oid:
-                    AI_DEAD.add(oid)
-                    self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
-                    self.kill_count = sum(self.battle_kills.values())
-                    self.kill_score = self.kill_count * KILL_PRIZE   # 复刻 CPlayer::KilledByPlayer（GetPrize(4)=400）
-                    log.info("conv=%08x C2F #7 ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
-                             self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
-                    # 该 AI 所在队伍出局 → 对局中横幅提示（F2C #16 NotifyTeamOut）
-                    self.send_field(build_notify_team_out(
-                        TEAM_COLORS[oid - 1] if 1 <= oid <= len(TEAM_COLORS) else 0))
-                    # 把本机 HUD 的击杀数/击杀分推给客户端（F2C #23 NotifyPropertyChange → SetSimple32Property）
-                    self.send_field(build_notify_property_change(1, self.kill_count))
-                    self.send_field(build_notify_property_change(16, self.kill_score))
-                    if {2, 3} <= AI_DEAD and not self.finished:
-                        self._finish_match(2)
+                    self.on_enemy_killed(oid)
             elif b"@SCORE" in payload:
                 # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
                 # 两套数据一次带回：
@@ -1062,6 +1091,11 @@ def main():
                 # 重生倒计时到点 → 复活
                 if s.joined and not s.finished and s.dead and now >= s.respawn_at:
                     s.respawn()
+                # 敌方 AI 重生（3s）
+                for _oid in [o for o, t in s.dead_until.items() if now >= t]:
+                    del s.dead_until[_oid]
+                    AI_DEAD.discard(_oid)
+                    s._respawn_ai(_oid)
                 # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
                 for sid in [k for k, until in s.skill_cd.items() if now >= until]:
                     log.info("conv=%08x skill CD done -> F2C #20 skillID=%d", s.conv, sid)
