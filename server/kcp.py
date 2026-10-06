@@ -145,14 +145,20 @@ class Kcp:
                 self._parse_data(seg)
         elif cmd == IKCP_CMD_WASK:
             self.probe |= IKCP_ASK_TELL
-        if cmd in (IKCP_CMD_PUSH, IKCP_CMD_ACK):
+        # ★只对 PUSH 回 ACK（参考 ikcp）。此前对收到的 ACK 也回 ACK → 双方 ACK 乒乓死循环，
+        #   刷爆链路并干扰正常的重传/窗口维护（丢包恢复几乎失效的元凶之一）。
+        if cmd == IKCP_CMD_PUSH:
             self.acklist.append((sn, ts))
             if len(self.acklist) >= IKCP_ACK_FAST:
                 self._flush_ack()
         self.updated = True
 
     def _parse_una(self, una):
-        self.snd_buf = [s for s in self.snd_buf if _diff(una, s.sn) > 0]
+        # ★★ 真凶修复：这里是"移除已确认段"，条件是 **sn < una 才移除**（保留 sn >= una 的未确认段）。
+        #   原实现写成 `if _diff(una, s.sn) > 0`（保留 sn < una）→ 恰好**把未确认（含丢失）的段全删掉、
+        #   把已确认的留下** → 一旦丢包，丢失段被静默丢弃、永不重传 → KCP 流在丢失点永久卡死 →
+        #   "服务端静默几秒~十几秒/永久、ping 暴涨、掉线"（自愈=客户端重连重置 KCP）。
+        self.snd_buf = [s for s in self.snd_buf if _diff(una, s.sn) <= 0]
         # ★修：snd_una 必须随对端累计 ACK 及时推进。此前只在 snd_buf 清空时才更新 →
         #   _move_snd() 的发送窗口卡在旧基准（snd_nxt >= snd_una + 128 即停发新数据），
         #   要等缓冲耗光才恢复 → 表现为"周期性几秒~十几秒：服务端逻辑收不到、ping 暴涨、随后自愈"。
