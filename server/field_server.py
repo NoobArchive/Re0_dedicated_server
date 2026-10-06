@@ -41,9 +41,11 @@ SEND_OBSERVED = False
 # 因此服务端**不再下发 #17 填充**（否则双重填充）；服务端仍跟踪轨迹用于分数/击杀。
 SEND_MANOR_FILL = False
 
-# 方案 B：领地**画面**由客户端本地计算；但 `C2F #4` 是稀疏上报，不足以做分数，
-# 故服务端**仍自算领土用于分数/击杀**（不下发 `#17`，画面由客户端负责）。
-CLIENT_AUTHORITATIVE = False
+# ★方案C（领地根治）：领地格增减由**客户端上报**（libShellClient 补丁：`CManor::OnAddUnit/OnRemoveUnit`
+#   → `C2F #12` 批量上报），服务端 `TERRITORY` 完全以此为准。
+#   置 True 后服务端自算领地（`advance`/`_fill_enclosed`）**不再写入 TERRITORY**，
+#   从根上消除"单格宽幽灵长条/斜角走位"导致的远程吃水晶、幻影灭队等偏差。
+CLIENT_AUTHORITATIVE = True
 
 log = logging.getLogger("field")
 
@@ -56,6 +58,7 @@ MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=30000
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
+LOCAL_MARK = ((0 & 0x0F) << 4) | (TEAM_COLORS[0] & 0x0F)   # 本机（队伍0/manorIndex 0）TERRITORY mark
 
 # ---- 经验地块（config/constant.txt: ExpManorCount/ExpManorGainExp/ExpManorSpace/PickExpRange）----
 EXP_MANOR_COUNT = 60        # 经验地块（水晶）数量
@@ -277,6 +280,7 @@ C2F_QUERY_JOIN_ROOM = 0
 C2F_NATIVE_MOVE_TO = 2      # CPlayerClient::SendMoveToMsg（15 字节）
 C2F_POS_SYNC = 3            # 位置/时间同步：[3][u16 x][u16 y][u32]（logic 像素，约 0.4s 一次）
 C2F_MANOR_UNIT = 4          # CPlayerClient::UpdateNodeValuation（[4][u8 x][u8 y][u8 valuation]）
+C2F_MANOR_CELLS = 12        # ★方案C：客户端领地格增量上报 [12][u8 n][n×(u8 x,u8 y,u8 op)] op:1加/2删
 C2F_EXIT_ROOM = 5
 C2F_SEND_SCRIPTED_CMD = 7
 C2F_RHYTHM = 8              # CPlayerClient::NotifyRhythm（[8][valuation 0..3]）
@@ -339,6 +343,8 @@ class FieldSession:
         self.color = TEAM_COLORS[0]
         self.trail: list[tuple[int, int]] = []
         self.trail_set: set[int] = set()
+        self.manor_report_batches = 0   # ★方案C：C2F #12 客户端领地上报批次数（诊断）
+        self.manor_report_cells = 0     # ★方案C：C2F #12 累计上报格数（诊断）
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
         self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
@@ -605,6 +611,8 @@ class FieldSession:
         self.respawn_at = 0
         self.dead_until = {}
         self.teams_out = set()
+        self.manor_report_batches = 0
+        self.manor_report_cells = 0
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
@@ -954,6 +962,35 @@ class FieldSession:
             # C2F #4 = 客户端上报"已画的新地块" `[4][u8 x][u8 y][u8 val]`（稀疏，不用于分数）
             if len(payload) >= 4:
                 self.on_client_manor_cell(payload[1], payload[2])
+        elif msg_id == C2F_MANOR_CELLS:
+            # ★方案C：客户端领地格增量上报（libShellClient 补丁：CManor::OnAddUnit/OnRemoveUnit）
+            # [12][u8 count][count × (u8 x, u8 y, u8 op)]，op: 1=进领地、2=出领地
+            # → TERRITORY 的唯一来源（服务端不再自算：CLIENT_AUTHORITATIVE=True）
+            cnt = body[0] if body else 0
+            if not self.joined:
+                log.info("conv=%08x C2F #12 before join, ignore (%d cells)", self.conv, cnt)
+            else:
+                applied = 0
+                for k in range(cnt):
+                    o = 1 + k * 3
+                    if o + 3 > len(body):
+                        break
+                    mx, my, op = body[o], body[o + 1], body[o + 2]
+                    if mx >= MANOR_W or my >= MANOR_H:
+                        continue
+                    i2 = my * MANOR_W + mx
+                    if op == 1:
+                        TERRITORY[i2] = LOCAL_MARK
+                        applied += 1
+                    elif op == 2:
+                        TERRITORY[i2] = 0xFF
+                        applied += 1
+                self.manor_report_batches += 1
+                self.manor_report_cells += applied
+                if self.manor_report_batches <= 3 or self.manor_report_batches % 300 == 0:
+                    log.info("conv=%08x C2F #12 manor report #%d cells=%d (total=%d srvArea=%d)",
+                             self.conv, self.manor_report_batches, applied,
+                             self.manor_report_cells, territory_score(0))
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val

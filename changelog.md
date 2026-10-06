@@ -10,6 +10,21 @@
 
 ## 2026-10-06
 
+### ★方案C 落地：客户端上报领地格（`C2F #12`）+ 服务端 `TERRITORY` 改为"照抄"
+- **客户端 `.so` 新补丁**（在方案B + 拾取补丁之上；产物 `native_Gamma/libShellClient.patchedC2.so`，
+  md5 `453531f9b60a33fdad81a614ff3d104c`；APK `re0_1.3.3_territory.apk`）：
+  - 钩 `CManor::OnAddUnit` `0x33dfd0`、`CManor::OnRemoveUnit` `0x33e138`（格子进/出本机领地 → 批量上报），
+    `CGameConnToField::OnTick` `0x388b14`（定时 flush 待发队列）。
+  - 过滤：仅当 `this == CGameAppClient::Inst()->+828(director)->+292(GetManor)`（只报**本机**领地，不报 AI/他人）。
+  - 报文：`C2F #12` = `[12][u8 count][count × (u8 x, u8 y, u8 op)]`（op 1=进领地/2=出领地），
+    经 `CGameConnToField::SendShellMsg(conn, buf, len)` 直发（模板抄自 `CPlayerClient::UpdateNodeValuation` 的 `#4`）。
+  - 代码洞：两 LOAD 之间 `0x48c` 全零填充（VA `0x530fcc`，扩 LOAD1 `filesz/memsz` → `0x531458`）；
+    待发缓冲：扩 LOAD2 `memsz` +`0x1000` 的零初始化 bss（VA `0x6C8000`，容量 48 格/批）。
+- **服务端**：新增 `C2F #12` 处理（`TERRITORY` **唯一来源**）；`CLIENT_AUTHORITATIVE=True` 停止服务端自算领地写入；
+  诊断日志 `C2F #12 manor report #N cells=… (total=… srvArea=…)`。
+- **动机**：斜角走位幽灵长条、远程/弹道吃水晶、服务端幻影灭队/排行榜归 0，根源都是"服务端重算领地"与客户端不一致；
+  改为照抄客户端事件后从根上消除。待实测验证。
+
 ### ★里程碑：领地同步根治定案 —— 决定「客户端上报领地变化」（待实现）
 - **实测结论**：服务端从稀疏 C2F（`#2`/`#3`/`#4`）自行重算的领地与客户端本地圈地（方案B）始终对不齐，
   **斜角法**（快速旋转方向斜向走位）时尤甚，表现为：概率性断连、远程/弹道吃经验水晶、
