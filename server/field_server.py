@@ -561,13 +561,19 @@ class FieldSession:
                 "killer_account": self.account, "deader_account": 0,
                 "killer_object": self.object_id, "deader_object": _oid,
             })
-        teams = [[{"account_id": (self.account if i == 0 else 0),
-                   "name": labels[i] if i < len(labels) else f"AI{i}",
-                   "object_id": i + 1,
-                   "equip_id": (my_equip if i == 0 else 1),
-                   "head_icon_id": (my_head if i == 0 else 0),
-                   "ladder_star": 0, "all_score": (my_all if i == 0 else scores[i])}]
-                 for i in range(len(TEAM_SPAWNS))]
+        # 每队 2 人（第二人名字与 #2 里注册的 TeamAI_xb 一致；分数记在队的第二格上）
+        second = ["TeamAI_1b", "TeamAI_2b", "TeamAI_3b"]
+        teams = [[
+            {"account_id": (self.account if i == 0 else 0),
+             "name": labels[i] if i < len(labels) else f"AI{i}",
+             "object_id": i + 1,
+             "equip_id": (my_equip if i == 0 else 1),
+             "head_icon_id": (my_head if i == 0 else 0),
+             "ladder_star": 0, "all_score": (my_all if i == 0 else scores[i])},
+            {"account_id": 0, "name": second[i] if i < len(second) else f"AI{i}b",
+             "object_id": i + 4, "equip_id": 2 + i, "head_icon_id": 0,
+             "ladder_star": 0, "all_score": 0},
+        ] for i in range(len(TEAM_SPAWNS))]
         # 名次：把 teams 按分数降序重排（客户端首屏"完胜/失败"由列表顺序+teamRank 决定）；
         # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
         order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
@@ -783,6 +789,13 @@ class FieldSession:
             self.send_field(build_notify_player_create(object_id=3, pos=TEAM_SPAWNS[2],
                                                        name="TeamAI_2", account_id=0,
                                                        team_id=3, equip_id=3))
+            # 每队再补一个 AI（id=4/5/6，与上面同队）：每队 2 人 —— 单人死了队友还活着 → 不算出局，
+            # 才能测"重生倒计时→复活"。名字与结算 teams 里的第二人一致（TeamAI_xb）。
+            for _i, _oid in enumerate((4, 5, 6)):
+                _sx, _sy = TEAM_SPAWNS[_i]
+                self.send_field(build_notify_player_create(
+                    object_id=_oid, pos=(min(MANOR_W - 1, _sx + 3), _sy),
+                    name=f"TeamAI_{_i + 1}b", account_id=0, team_id=_i + 1, equip_id=2 + _i))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
