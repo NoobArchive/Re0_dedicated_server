@@ -743,6 +743,10 @@ class FieldSession:
             key_low = int.from_bytes(body[8:12], "little") if len(body) >= 12 else 0
             key_high = int.from_bytes(body[12:16], "little") if len(body) >= 16 else 0
             log.info("C2F #0 QueryJoinRoom account=%d key=%08x%08x", account, key_high, key_low)
+            # ★新一局：先把本局状态清零（连击/击杀/经验/技能CD/水晶），再做 join 下发。
+            #   否则 join 之后才重置，会把刚建好的经验地块/经验/等级又清掉。
+            territory_reset()
+            self._reset_match_state()
             grid, manor_entries = build_initial_manors()
             item_entries, item_n = build_outer_items()
             succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
@@ -806,8 +810,6 @@ class FieldSession:
             self.finished = False          # 重进需重置（同一 conv 的会话会复用）
             self.join_ms = now_ms()
             self.joined = True
-            territory_reset()
-            self._reset_match_state()
             self.broadcast_score()
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 local+teammate + #11 PlayerData(equip=%d)",
                      len(succeed), equip)
