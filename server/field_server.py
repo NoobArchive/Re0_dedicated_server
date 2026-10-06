@@ -563,16 +563,11 @@ class FieldSession:
         px, py = self.last_px
 
         def _mine(cx, cy):
-            # 要求 3×3 全属于自己 —— 严格过滤服务端"单格宽幽灵长条/斜角细线"（只有真·面状领地才吃水晶）
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    x, y = cx + dx, cy + dy
-                    if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
-                        return False
-                    v = TERRITORY[y * MANOR_W + x]
-                    if v == 0xFF or (v >> 4) != self.manor_index:
-                        return False
-            return True
+            # 方案C 后领地由客户端**精确上报**，无需再防"幽灵长条"：水晶格被己方领地覆盖即可
+            if not (0 <= cx < MANOR_W and 0 <= cy < MANOR_H):
+                return False
+            v = TERRITORY[cy * MANOR_W + cx]
+            return v != 0xFF and (v >> 4) == self.manor_index
 
         for uid in [u for u, (cx, cy) in self.exp_units.items()
                     if (abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE)
@@ -988,9 +983,11 @@ class FieldSession:
                 self.manor_report_batches += 1
                 self.manor_report_cells += applied
                 if self.manor_report_batches <= 3 or self.manor_report_batches % 300 == 0:
-                    log.info("conv=%08x C2F #12 manor report #%d cells=%d (total=%d srvArea=%d)",
+                    sample = [(body[1 + k * 3], body[2 + k * 3], body[3 + k * 3])
+                              for k in range(min(cnt, 6)) if 1 + k * 3 + 3 <= len(body)]
+                    log.info("conv=%08x C2F #12 manor report #%d cells=%d (total=%d srvArea=%d sample=%s px=%s)",
                              self.conv, self.manor_report_batches, applied,
-                             self.manor_report_cells, territory_score(0))
+                             self.manor_report_cells, territory_score(0), sample, self.last_px)
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val
