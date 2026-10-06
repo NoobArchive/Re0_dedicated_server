@@ -44,6 +44,23 @@
 - 备好拾取消息（builder）：**#9 `CNotifyCollideDropOut`**（`[9][u16 playerObjID][u16 itemObjID]`）、
   **#26 `CNotifyCollideExpUnit`**（`[26][u16 itemObjID][u8 playerID]`）。
 
+### 逆向备忘：技能 / 经验 / 等级（配置与枚举）
+- **技能相关协议**：
+  - **C2F #10 = 技能使用**：`[10][u8 level][u16 skillID][u16 x][u16 y][u16 tx][u16 ty][u32]`。
+  - **F2C #19 `CF2C_UseSkill`** = `[19][u8 objectID][u8 level][u16 skillID]` → `CPlayer::UseSkill(p, skillID, level, true)`（广播给别人看动作）。
+  - **F2C #20 `CF2C_NotifyCooldownDone`** = `[20][u16 skillID]` → `ClearSkillCooldown`+`PostEndCooling`。**技能键默认 disabled**，客户端只会被 `#20` 启用（`CGameButton:PostEndCooling`）→ **开局要发一次 `#20`**，之后每次冷却到点再发。
+  - **`#11 +8` = 主动技能等级**（handler 写 `fightcalc+36`；`CPlayer::UseSkill` 缺省等级取它；不填 → `GetSkill(id,0)` 找不到 → 技能放不出）。
+- **`ESimple32PropertyType`**（`CRegisterShellCommon::RegisterFunction` 0x3715aa 的 `RegistConstant`）：
+  `0=PickUpCoin, 1=KillCount, 4=DeathCount, 5=MaxComboCount, `**`6=Exp, 7=Level`**`, 13=MaxAreaScore, 16=KillScore, 18=ComboScore`
+  → 用 **F2C #23** 可推 `Exp`/`Level`（HUD 经验条/等级、升级特效由 `NotifySimple32PropertyChanged` 驱动）。
+- **配置（`gx_dump/config/`）**：
+  - `explevel.txt` = **对局内角色等级**：`level curExp wholeExp addSpeed rebirthExpRatio dropitemmin dropitemmax`
+    （升级所需 `curExp`=200/400/600…；`addSpeed` = 每级 **+8 速度**；`dropitemmin/max` = 死亡掉币）。
+  - `resource/skill.txt` 的 **`nExpMatchLevel1..10`** = **角色等级→技能等级**：`1,2,2,3,3,4,5,6,6,6`
+    （**角色 8 级 = 技能 6 级 Max**）；`nCurLV1..6` = 各级所需（10/30/90/270/540/2000）。
+  - `constant.txt`：**`Rebirth=3000`（重生 3s）**、`ExpManorGainExp=100`（每颗经验 +100）、
+    `PickExpRange=3`（拾取 3 格）、`ExpManorCount=60`、`SkillSpeed=1600`、`Diamondinitialspeed=200`。
+
 ---
 
 ## 2026-10-05
