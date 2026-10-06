@@ -477,7 +477,8 @@ class FieldSession:
             self._finish_match(2)
 
     def check_exp_pickup(self):
-        """经验水晶拾取：玩家格坐标与水晶距离 ≤ PickExpRange → 发 #26 并加经验。"""
+        """经验水晶拾取：(a) 玩家距 ≤PickExpRange 格，或 (b) 水晶所在格已被自己领地覆盖
+        （圈地吃水晶）→ 发 #26 并加经验。"""
         if now_ms() - getattr(self, "_exp_chk_log", 0) > 5000:
             self._exp_chk_log = now_ms()
             log.info("conv=%08x exp-chk px=%s nearest=%s units=%d exp=%d", self.conv, self.last_px,
@@ -487,8 +488,16 @@ class FieldSession:
         if not self.exp_units:
             return
         px, py = self.last_px
+
+        def _mine(cx, cy):
+            if not (0 <= cx < MANOR_W and 0 <= cy < MANOR_H):
+                return False
+            v = TERRITORY[cy * MANOR_W + cx]
+            return v != 0xFF and (v >> 4) == self.manor_index
+
         for uid in [u for u, (cx, cy) in self.exp_units.items()
-                    if abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE]:
+                    if (abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE)
+                    or _mine(cx, cy)]:
             del self.exp_units[uid]
             log.info("conv=%08x PICK exp unit id=%d -> exp %d (+%d)", self.conv, uid, self.exp + EXP_MANOR_GAIN, EXP_MANOR_GAIN)
             self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
