@@ -1,4 +1,7 @@
 """
+Rhythm Painters: Startfield
+节奏粉匠：初始地 概念测试
+
 粉刷匠大作战 Field（实时对战）服务器 —— UDP + KCP。
 
 传输：UDP 数据报 = 2 字节传输头 `[ (kcp_len>>8)+4 , kcp_len&0xFF ]` + KCP 段（见 sub_32A1E0）。
