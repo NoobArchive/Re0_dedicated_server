@@ -265,6 +265,8 @@ def _load_skill_cd():
 
 
 SKILL_CD = _load_skill_cd()
+# 技能冷却用 constant.txt 的 `SkillCD`（=10000ms，10s）；skilllevel.txt 的 nCD 是另一套
+SKILL_CD_MS = 10000
 # F2C
 F2C_CHECK_CONNECT_REPLY = 18
 F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
@@ -697,6 +699,9 @@ class FieldSession:
             self.send_field(build_notify_player_create(object_id=3, pos=TEAM_SPAWNS[2],
                                                        name="TeamAI_2", account_id=0,
                                                        team_id=3, equip_id=3))
+            # 先设对局内经验/等级（eSPT32_Exp=6 / Level=7），再 #11（InitSkillButton 读等级算技能等级）
+            self.send_field(build_notify_property_change(6, 0))
+            self.send_field(build_notify_property_change(7, 1))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
@@ -704,11 +709,12 @@ class FieldSession:
                                                      flag=skill_lvl, skill_value=skill_id))
             # 技能键默认 disabled，需服务端发 #20 复位（PostEndCooling）才会启用
             self.send_field(build_notify_cooldown_done(skill_id))
-            # 测试服务端掉落物（#8 CreateGolds）：在本机出生点放几个金币
+            # 测试服务端掉落物（#8 CreateGolds）：金币(item0) + 经验盒(item15，拾取涨经验)
             bx = TEAM_SPAWNS[0][0] * 16 + 8
             by = TEAM_SPAWNS[0][1] * 16 + 8
             self.send_field(build_notify_create_golds(
-                [(0, bx + 8, by + 8), (0, bx + 24, by + 8), (0, bx + 8, by + 24)]))
+                [(0, bx + 8, by + 8), (0, bx + 24, by + 8),
+                 (15, bx + 8, by + 24), (15, bx + 24, by + 24), (15, bx + 40, by + 8)]))
             log.info("-> F2C #8 NotifyCreateGolds x3 @ (%d,%d)", bx, by)
             # 说明：#22 NotifyObservedPlayer 是“观战”消息，会打开观战 UI，这里不发。
             if SEND_OBSERVED:
@@ -789,7 +795,7 @@ class FieldSession:
             skill_id = body[2] if len(body) >= 3 else 0
             if not skill_id and len(body) >= 3:
                 skill_id = int.from_bytes(body[1:3], "little")
-            cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 10000
+            cd = SKILL_CD_MS   # constant.txt: SkillCD = 10000（10s）
             log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms -> #19 broadcast, #20 later",
                      self.conv, skill_id, level, cd)
             # 广播给其他人看到技能动作（F2C #19）
