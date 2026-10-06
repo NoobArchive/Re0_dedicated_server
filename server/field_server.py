@@ -55,7 +55,7 @@ MANOR_H = 120
 MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
 FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异常，放弃（服务端仅用于分数）
 MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=300000ms）；到点 → 结算(类型0)
-FINISH_GRACE_MS = 700     # 结算宽限：收到结束信号后等这么久，让客户端最后一批 C2F #12 领地格送达（防"最后一圈"漏结算）
+FINISH_GRACE_MS = 1600    # 结算宽限：收到结束信号后等这么久，让客户端最后一批 C2F #12 领地格送达（防"最后一圈"漏结算）
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -346,6 +346,7 @@ class FieldSession:
         self.trail_set: set[int] = set()
         self.manor_report_batches = 0   # ★方案C：C2F #12 客户端领地上报批次数（诊断）
         self.manor_report_cells = 0     # ★方案C：C2F #12 累计上报格数（诊断）
+        self.hb_rx = 0                  # 心跳 0xFE 收到次数（诊断；0xFF 回复时对应加一）
         self.outbox: list[bytes] = []   # 待发 F2C 载荷（#17 填充按节奏摊开发送，避免大突发）
         self.rhythm = 0                 # 最近一次节奏判定（C2F #8）
         self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
@@ -611,6 +612,7 @@ class FieldSession:
         self.manor_report_batches = 0
         self.manor_report_cells = 0
         self.finish_deadline = None
+        self.hb_rx = 0
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束：先"预约"——等 FINISH_GRACE_MS 让客户端把最后一批 `C2F #12` 领地格排空送达，
@@ -821,12 +823,15 @@ class FieldSession:
             self._handle_field_payload(data[2:2 + ln])
 
     def _handle_kcp_message(self, d: bytes):
-        # KCP 消息里可能先跟一个心跳字节 0xFE，其后是若干 [BE16 len][payload]
-        if len(d) > 1 and (0xFE in d or len(d) <= 4):
+        # KCP 消息里可能先跟一个心跳字节 0xFE，其后是若干 [BE16 len][payload]。
+        # ⚠️ 单字节 0xFE 心跳以前因 `len(d) > 1` 条件**完全不进日志**（诊断盲区）——现在全部记录。
+        if 0xFE in d or len(d) <= 4:
             log.info("KCP payload %s", d.hex())
         i = 0
         while i < len(d):
             if d[i] == 0xFE:
+                self.hb_rx += 1
+                log.info("conv=%08x HEARTBEAT rx #%d -> reply 0xFF", self.conv, self.hb_rx)
                 self.send_raw(bytes([0xFF]))   # 心跳回应
                 i += 1
                 continue
