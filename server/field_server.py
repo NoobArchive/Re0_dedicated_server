@@ -617,8 +617,10 @@ class FieldSession:
         self.finished = True
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
         scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
-        # 服务端计分（复刻原版）：体积 = 客户端真实领地块数；击杀/连击 = 服务端累计（prize.txt）
-        my_area = (getattr(self, "client_stru", None) or {}).get("area") or scores[0]
+        # 服务端计分（复刻原版）：体积 = 领地格数。方案C 后领地由客户端精确上报（且发 #7 前会**全量排空**），
+        # 故**优先用服务端 territory_score(0)**（覆盖"最后一次圈地"），客户端 @SCORE 仅兜底。
+        cli_area = (getattr(self, "client_stru", None) or {}).get("area") or 0
+        my_area = scores[0] or cli_area
         my_all = my_area + self.kill_score + self.combo_score
         # 用 World 落盘的 SPlayerContex 取真实 名字/头像/皮肤（结算页显示用）
         ctx = load_field_contex(self.account)
@@ -738,7 +740,7 @@ class FieldSession:
         entries = []
         for i in range(len(TEAM_SPAWNS)):
             if i == 0:
-                area = (getattr(self, "client_stru", None) or {}).get("area") or territory_score(0)
+                area = territory_score(0) or (getattr(self, "client_stru", None) or {}).get("area") or 0
                 sc = area + self.kill_score + self.combo_score
             else:
                 # 队伍分数：只有"全队成员都死"才归 0（单个队员死了不归 0；幽灵领地也不再清零）
