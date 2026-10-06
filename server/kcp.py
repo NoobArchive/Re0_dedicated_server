@@ -153,7 +153,14 @@ class Kcp:
 
     def _parse_una(self, una):
         self.snd_buf = [s for s in self.snd_buf if _diff(una, s.sn) > 0]
+        # ★修：snd_una 必须随对端累计 ACK 及时推进。此前只在 snd_buf 清空时才更新 →
+        #   _move_snd() 的发送窗口卡在旧基准（snd_nxt >= snd_una + 128 即停发新数据），
+        #   要等缓冲耗光才恢复 → 表现为"周期性几秒~十几秒：服务端逻辑收不到、ping 暴涨、随后自愈"。
+        if _diff(una, self.snd_una) > 0:
+            self.snd_una = una
         if not self.snd_buf:
+            self.snd_una = self.snd_nxt
+        if _diff(self.snd_una, self.snd_nxt) > 0:
             self.snd_una = self.snd_nxt
 
     def _parse_ack(self, sn):

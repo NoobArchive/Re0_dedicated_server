@@ -10,6 +10,18 @@
 
 ## 2026-10-06
 
+### ★KCP 根因修复：`snd_una` 不推进 → 周期性"服务端发不出新数据"
+- **现象**（用户实测）：每隔一阵会有几秒~十几秒**收不到任何服务端数据**（"ping 暴涨、技能/经验/结算等全无反应"），
+  随后自愈；偶发触发客户端 3 秒重连判定 → "掉线/无限重连"。
+- **现场实锤**（新增 `KCPSTATE` 巡检）：`una=248 nxt=376 sndbuf=19→11 sndq=0→36 rmtwnd=128`
+  —— `snd_nxt` 卡在 376 不再增长、`snd_queue` 持续堆积（同时刻用户报告 ping 暴涨）。
+- **根因**（`server/kcp.py::_parse_una`）：`snd_una` 只在 `snd_buf` **清空**时才更新；而 `_move_snd()` 的
+  发送窗口判断用 `snd_nxt >= snd_una + min(snd_wnd, rmt_wnd)` → 发出约一个窗口（128 段）后**停止发新数据**，
+  必须等 `snd_buf` 被 ACK 耗光、`snd_una` 跳变后才恢复 → **周期性发送停顿**。
+- **修复**：`_parse_una` 随对端累计 ACK 推进 `snd_una`（`max` + clamp ≤ `snd_nxt`）。
+  **这应是历次"掉线/接不到服务端逻辑"的共同根因**（此前误判为心跳晚到/上报风暴/模拟器网络抖动）。
+  （客户端 v5.2 的 20 秒重连阈值保留，作为真断线时的安全网。）
+
 ### ★方案C 落地：客户端上报领地格（`C2F #12`）+ 服务端 `TERRITORY` 改为"照抄"
 - **客户端 `.so` 新补丁**（在方案B + 拾取补丁之上；产物 `native_Gamma/libShellClient.patchedC2.so`，
   md5 `07cc33c892cfcb06bfa9d84c5608f113`；APK `re0_1.3.3_territory.apk`）：
