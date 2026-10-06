@@ -478,6 +478,12 @@ class FieldSession:
 
     def check_exp_pickup(self):
         """经验水晶拾取：玩家格坐标与水晶距离 ≤ PickExpRange → 发 #26 并加经验。"""
+        if now_ms() - getattr(self, "_exp_chk_log", 0) > 5000:
+            self._exp_chk_log = now_ms()
+            log.info("conv=%08x exp-chk px=%s nearest=%s units=%d exp=%d", self.conv, self.last_px,
+                     min((max(abs(cx - self.last_px[0]), abs(cy - self.last_px[1]))
+                          for cx, cy in self.exp_units.values()), default=-1),
+                     len(self.exp_units), self.exp)
         if not self.exp_units:
             return
         px, py = self.last_px
