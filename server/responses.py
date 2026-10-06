@@ -409,7 +409,8 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
                                   max_coin: int = 0xFFFFFFFF, run_time: int = 0,
                                   all_score: int = 0, area_score: int = 0,
                                   combo_score: int = 0, kill_score: int = 0,
-                                  kill_count: int = 0, teams=None, rhythm=None) -> bytes:
+                                  kill_count: int = 0, teams=None, rhythm=None,
+                                  battle_info=None) -> bytes:
     """#27 CNotifyBalanceFinished：World→客户端，**结束对局**。
 
     客户端 `OnNetReply`：`RoomOver()` + 关闭 Field 连接 + 弹结算。
@@ -447,8 +448,19 @@ def build_notify_balance_finished(settlement_type: int = 2, team_rank: int = 0,
         b.u32(0); b.u32(0); b.u8(0)   # maxCombo, totle, evaluate
         for _ in range(4):            # aryCount[eVal_Count=4]
             b.u32(0)
-    # battleInfo
-    b.u32(0)
+    # battleInfo（击杀明细；结算「击杀次数/被击杀次数」靠它）
+    battle_info = battle_info or []
+    b.u32(len(battle_info))
+    for e in battle_info:
+        b.fixed_str(e.get("killer_name", ""), CHARNAME_BYTE_SIZE + 1)
+        b.fixed_str(e.get("deader_name", ""), CHARNAME_BYTE_SIZE + 1)
+        b.u16(e.get("killer_equip", 0))
+        b.u16(e.get("deader_equip", 0))
+        b.u16(e.get("count", 1))
+        b.u64(e.get("killer_account", 0))
+        b.u64(e.get("deader_account", 0))
+        b.u16(e.get("killer_object", 0))
+        b.u16(e.get("deader_object", 0))
     # settlementTeams
     teams = teams or []
     b.u32(len(teams))

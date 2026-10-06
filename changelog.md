@@ -8,6 +8,27 @@
 
 ---
 
+## 2026-10-06
+
+### Field：服务端复刻原版计分（体积/连击/击杀）+ 结算击杀明细
+- **计分改由服务端算**：方案B下客户端在**服务器模式不本地计分**——`CPlayerClient::NotifyRhythm` 对
+  roomType 非 {0,3,6} 只发 `C2F #8`、**不调** `CPlayer::NotifyRhythm`；`CPlayerClient::KilledByPlayer` 同理。
+  （IDA：`CPlayer::GetScoreInfo/NotifyRhythm/KilledByPlayer/CalAllScore`、`CPlayerClient::NotifyRhythm`。）
+- **体积得分** = 客户端上报的真实领地块数 `CPlayer:GetManor():GetNodeCount()`（`@SCORE` 的 `pNode`）。
+- **连击/最高连击**：服务端按 `C2F #8` 复刻 `CPlayer::NotifyRhythm`——`val==Fault(3)` 连击清零，否则 +1；
+  每次判定 `ComboScore += GetRatioByCount(combo)`。
+- **击杀分**：每次 `@ENEMYOUT` `+400`（= `CPrizeConfig::GetPrize(4)`）；**击杀数**按明细去重计数。
+- **总分** = `CalAllScore = 击杀 + 体积 + 连击`（排行榜 `#14`、结算 `#27` StruScore 同源）。
+- **修结算「击杀次数」不显示**：`CWndSettScore` 是遍历 `#27` 的 **`battleInfo`（击杀明细）**里
+  “击杀者=我”的条目求和（**不是**读 `StruScore.nKillCount`）→ 补发 `battleInfo`（killer=我 / deader=各 AI / count）。
+- 数值表来自 APK 内 `assets/config/c65181f04c80779ab8a4f243a1cc31e7.r`（TabFile 归档，文件清单同 `filelist`）：
+  `prize.txt`：`Perfect/Excellent/Ordinary/Fault_Area = 3/2/1/0`；`BitAim_Count = 400`；
+  连击分 `combo ≤10→0, ≤40→3, ≤70→5, ≤100→7, >100→9`。`combolevel.txt`、`evaluate.txt` 一并解出。
+- 诊断日志：`@SCORE`（s/p 原始值）、`@RHYTHM`、`MATCH FINISHED`（area/kill/combo/maxCombo/all）。
+- 注：`CPlayerBaseData:GetArea()`（偏移 273）是**玩家资料「大区」u8**，**不是对局领地面积**，勿再用。
+
+---
+
 ## 2026-10-05
 
 ### Field：分数/节奏由客户端上报（去幽灵涨分）

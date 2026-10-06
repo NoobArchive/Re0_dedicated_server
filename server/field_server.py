@@ -50,6 +50,24 @@ MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=30000
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
 
+# ---- 计分（复刻原版 CPlayer 逻辑；表来自 APK assets/config 归档里的 prize.txt）----
+# CPlayer::NotifyRhythm：val==Fault(3) → 连击清零，否则连击+1；每次判定 ComboScore += GetRatioByCount(combo)
+# prize.txt 行 6..9： combo (10,40]->3, (40,70]->5, (70,100]->7, (>100]->9；<=10 -> 0
+COMBO_SCORE_TABLE = ((10, 0), (40, 3), (70, 5), (100, 7))
+COMBO_SCORE_MAX = 9
+# CPlayer::KilledByPlayer：KillScore += CPrizeConfig::GetPrize(4) = prize.txt 行4 "BitAim_Count" = 400
+KILL_PRIZE = 400
+FAULT_VALUATION = 3             # prize.txt 行3 "Fault_Area"：失误（重置连击）
+
+
+def ratio_by_count(combo: int) -> int:
+    """CPrizeConfig::GetRatioByCount(combo)：该连击数下每次节奏判定加的连击分。"""
+    for hi, val in COMBO_SCORE_TABLE:
+        if combo <= hi:
+            return val
+    return COMBO_SCORE_MAX
+
+
 
 def build_initial_manors(half: int = 6):
     """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。"""
@@ -245,6 +263,13 @@ class FieldSession:
         self.client_score = 0           # 客户端上报的己方真实分数（C2F #7 @SCORE）
         self.client_stru = {}           # 客户端上报的对局分项 {all,area,combo,kill,kill_count}
         self.client_rhythm = None       # 客户端上报的节奏数据
+        self.rhythm_counts = [0, 0, 0, 0]   # C2F #8 节奏判定(valuation 0..3)计数（服务端兜底）
+        self.combo = 0                  # 当前连击（C2F #8）
+        self.max_combo = 0              # 最高连击
+        self.combo_score = 0            # 连击分
+        self.kill_count = 0             # 击杀数
+        self.kill_score = 0             # 击杀分
+        self.battle_kills = {}          # 本局击杀明细 {被击杀AI的objectID: 次数}
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -383,6 +408,9 @@ class FieldSession:
         self.finished = True
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
         scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
+        # 服务端计分（复刻原版）：体积 = 客户端真实领地块数；击杀/连击 = 服务端累计（prize.txt）
+        my_area = (getattr(self, "client_stru", None) or {}).get("area") or scores[0]
+        my_all = my_area + self.kill_score + self.combo_score
         # 用 World 落盘的 SPlayerContex 取真实 名字/头像/皮肤（结算页显示用）
         ctx = load_field_contex(self.account)
         my_name, my_head, my_equip = "Painter", 0, 1
@@ -393,12 +421,22 @@ class FieldSession:
             my_head = int.from_bytes(ctx[12:14], "little", signed=True)
             my_equip = int.from_bytes(ctx[14:16], "little", signed=True)
         labels = [my_name, "TeamAI_1", "TeamAI_2"]
+        # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
+        battle_info = []
+        for _oid, _cnt in sorted(self.battle_kills.items()):
+            deader = labels[_oid - 1] if 1 <= _oid <= len(labels) else f"AI{_oid}"
+            battle_info.append({
+                "killer_name": my_name, "deader_name": deader,
+                "killer_equip": my_equip, "deader_equip": 1, "count": _cnt,
+                "killer_account": self.account, "deader_account": 0,
+                "killer_object": self.object_id, "deader_object": _oid,
+            })
         teams = [[{"account_id": (self.account if i == 0 else 0),
                    "name": labels[i] if i < len(labels) else f"AI{i}",
                    "object_id": i + 1,
                    "equip_id": (my_equip if i == 0 else 1),
                    "head_icon_id": (my_head if i == 0 else 0),
-                   "ladder_star": 0, "all_score": scores[i]}]
+                   "ladder_star": 0, "all_score": (my_all if i == 0 else scores[i])}]
                  for i in range(len(TEAM_SPAWNS))]
         # 名次：把 teams 按分数降序重排（客户端首屏"完胜/失败"由列表顺序+teamRank 决定）；
         # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
@@ -408,20 +446,22 @@ class FieldSession:
             order.append(0)          # 己方出局 → 挪到最后，客户端才显示失败类标题
         my_rank = order.index(0)
         teams = [teams[i] for i in order]
-        stru = getattr(self, "client_stru", None) or {}
         data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
-                "allScore": stru.get("all", scores[0]),
-                "areaScore": stru.get("area", scores[0]),
-                "comboScore": stru.get("combo", 0),
-                "killScore": stru.get("kill", 0),
-                "killCount": stru.get("kill_count", len(AI_DEAD)),
-                "rhythm": self.client_rhythm,
+                "allScore": my_all,
+                "areaScore": my_area,
+                "comboScore": self.combo_score,
+                "killScore": self.kill_score,
+                "killCount": self.kill_count,
+                "rhythm": {"maxCombo": self.max_combo, "totle": sum(self.rhythm_counts),
+                           "evaluate": 0, "ary": list(self.rhythm_counts)},
+                "battleInfo": battle_info,
                 "teams": teams}
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
-        log.info("conv=%08x MATCH FINISHED type=%d score=%d -> field_result_%d.json",
-                 self.conv, settlement_type, scores[0], self.account)
+        log.info("conv=%08x MATCH FINISHED type=%d srvScore=%d area=%d kill=%d(%d) combo=%d maxCombo=%d all=%d -> field_result_%d.json",
+                 self.conv, settlement_type, scores[0], my_area, self.kill_score, self.kill_count,
+                 self.combo_score, self.max_combo, my_all, self.account)
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
@@ -482,7 +522,8 @@ class FieldSession:
         entries = []
         for i in range(len(TEAM_SPAWNS)):
             if i == 0:
-                sc = self.client_score if self.client_score else territory_score(0)
+                area = (getattr(self, "client_stru", None) or {}).get("area") or territory_score(0)
+                sc = area + self.kill_score + self.combo_score
             else:
                 sc = 0 if (i + 1) in AI_DEAD else territory_score(i)
             entries.append((i + 1, sc))
@@ -667,6 +708,16 @@ class FieldSession:
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val
+            if 0 <= val < 4:
+                self.rhythm_counts[val] += 1
+                # 复刻 CPlayer::NotifyRhythm：Fault 重置连击，否则连击+1 并累加连击分
+                if val == FAULT_VALUATION:
+                    self.combo = 0
+                else:
+                    self.combo += 1
+                    if self.combo > self.max_combo:
+                        self.max_combo = self.combo
+                    self.combo_score += ratio_by_count(self.combo)
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         elif msg_id == C2F_SEND_SCRIPTED_CMD:
@@ -681,24 +732,55 @@ class FieldSession:
                 oid = int(mm.group(1)) if mm else 0
                 if oid:
                     AI_DEAD.add(oid)
-                    log.info("conv=%08x C2F #7 ENEMYOUT oid=%d dead=%s", self.conv, oid, sorted(AI_DEAD))
+                    self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
+                    self.kill_count = sum(self.battle_kills.values())
+                    self.kill_score = self.kill_count * KILL_PRIZE   # 复刻 CPlayer::KilledByPlayer（GetPrize(4)=400）
+                    log.info("conv=%08x C2F #7 ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
+                             self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
                     if {2, 3} <= AI_DEAD and not self.finished:
                         self._finish_match(2)
             elif b"@SCORE" in payload:
                 # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
-                ms = re.findall(rb"@SCORE\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", payload)
+                # 两套数据一次带回：
+                #   s* = GetScoreInfo 的 StruScore（服务端模式下恒 0）；p* = simple32 属性 + manor 节点数
+                #   "@SCORE sAll sArea sCombo sKill sKillCnt pArea pKill pCombo pKillCnt pMaxCombo pNode"
+                ms = re.findall(
+                    rb"@SCORE\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)"
+                    rb"\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", payload)
                 if ms:
                     a = [int(x) for x in ms[0]]
-                    self.client_score = a[0]
-                    self.client_stru = {"all": a[0], "area": a[1], "combo": a[2],
-                                        "kill": a[3], "kill_count": a[4]}
+                    s_all, s_area, s_combo, s_kill, s_killcnt = a[0:5]
+                    p_area, p_kill, p_combo, p_killcnt, p_maxcombo, p_node = a[5:11]
+                    # 方案B：只有体积（真实领地块数 pNode）可靠；击杀/连击由服务端计分（C2F#8 / @ENEMYOUT）
+                    area = p_area or s_area or p_node
+                    self.client_stru = {"area": area}
+                    if getattr(self, "_last_score_log", None) != a:
+                        self._last_score_log = a
+                        log.info("conv=%08x @SCORE s=%s p=%s -> clientArea=%d (srv kill=%d combo=%d maxCombo=%d)",
+                                 self.conv, a[0:5], a[5:11], area, self.kill_score, self.combo_score, self.max_combo)
+                elif getattr(self, "_last_score_bad", None) != payload[:64]:
+                    self._last_score_bad = payload[:64]
+                    log.warning("conv=%08x @SCORE regex miss payload=%r", self.conv, payload[:64])
             elif b"@RHYTHM" in payload:
                 # "@RHYTHM <maxCombo> <totle> <evaluate> <ary1..4>"
                 ms = re.findall(rb"@RHYTHM\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", payload)
                 if ms:
                     v = [int(x) for x in ms[0]]
-                    self.client_rhythm = {"maxCombo": v[0], "totle": v[1],
-                                          "evaluate": v[2], "ary": v[3:7]}
+                    prev = self.client_rhythm or {}
+                    mc = v[0] or prev.get("maxCombo", 0)
+                    tot, ary = v[1], v[3:7]
+                    if tot == 0 and sum(self.rhythm_counts) > 0:
+                        # 客户端 GetRhythmData 在服务端模式恒 0 -> 用服务端 tally 的 C2F #8 判定计数兜底
+                        tot, ary = sum(self.rhythm_counts), list(self.rhythm_counts)
+                    self.client_rhythm = {"maxCombo": mc, "totle": tot,
+                                          "evaluate": v[2], "ary": ary}
+                    if getattr(self, "_last_rhythm_log", None) != v:
+                        self._last_rhythm_log = v
+                        log.info("conv=%08x @RHYTHM raw=%s counts=%s -> maxCombo=%d totle=%d ary=%s",
+                                 self.conv, v, self.rhythm_counts, mc, tot, ary)
+                elif getattr(self, "_last_rhythm_bad", None) != payload[:64]:
+                    self._last_rhythm_bad = payload[:64]
+                    log.warning("conv=%08x @RHYTHM regex miss payload=%r", self.conv, payload[:64])
         else:
             log.info("unhandled C2F #%d payload=%s", msg_id, payload[:48].hex())
 
