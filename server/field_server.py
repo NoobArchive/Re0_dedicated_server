@@ -472,20 +472,22 @@ class FieldSession:
                 return
 
     def check_ai_kills(self, cells):
-        """捕获的格子里若有占位 AI 的位置 → 发 `#15 NotifyPlayerKill`（killer=本机）。
+        """【已停用】原为"服务端填充覆盖 AI 出生点 → 判死"。方案B下击杀由客户端 `@ENEMYOUT` 上报，
+        而服务端领地有"单格宽幽灵长条"缺陷，会把它误判成灭队（排行榜分数清零 / 该队已出局）→ 不再使用。"""
+        return
 
-        客户端 `#15` → `scene->vtable+256(playerID)`，触发击杀提示/音效。
-        """
-        cs = set(cells)
-        for idx in (1, 2):
-            oid = idx + 1
-            if oid in AI_DEAD or TEAM_SPAWNS[idx] not in cs:
-                continue
-            AI_DEAD.add(oid)
-            log.info("conv=%08x AI out: objectID=%d by fill", self.conv, oid)
-        # 团灭全场 → 结束对局（让 World 下发 #27 结算，客户端 RoomOver）
-        if {2, 3} <= AI_DEAD and not self.finished:
-            self._finish_match(2)
+    def _safe_spawn(self, team: int):
+        """重生点：队伍出生点若已被别人占，就在 ±10 格（Teambattlerebornsaferange）内找仍属于自己的格。"""
+        sx, sy = TEAM_SPAWNS[team]
+        for r in range(0, 11):
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    x, y = sx + dx, sy + dy
+                    if 0 <= x < MANOR_W and 0 <= y < MANOR_H:
+                        v = TERRITORY[y * MANOR_W + x]
+                        if v != 0xFF and (v >> 4) == team:
+                            return (x, y)
+        return (sx, sy)
 
     def on_enemy_killed(self, oid: int):
         """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。"""
@@ -513,18 +515,20 @@ class FieldSession:
     def _respawn_ai(self, oid: int):
         for team, members in enumerate(TEAM_MEMBER_OIDS):
             if oid in members:
+                if team in self.teams_out:          # 该队已出局 → 不再重生
+                    return
                 idx = list(members).index(oid)
-                sx, sy = TEAM_SPAWNS[team]
+                sx, sy = self._safe_spawn(team)
                 self.send_field(build_notify_player_create(
-                    object_id=oid, pos=(min(MANOR_W - 1, sx + 2 + 3 * idx), sy),
+                    object_id=oid, pos=(sx, sy),
                     name=TEAM_NAMES[team][idx], account_id=0, team_id=team + 1, equip_id=2 + team))
-                log.info("conv=%08x RESPAWN AI oid=%d (team=%d)", self.conv, oid, team)
+                log.info("conv=%08x RESPAWN AI oid=%d (team=%d) at (%d,%d)", self.conv, oid, team, sx, sy)
                 return
 
     def respawn(self):
         """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
         self.dead = False
-        self.last_px = TEAM_SPAWNS[0]
+        self.last_px = self._safe_spawn(0)
         ctx = load_field_contex(self.account)
         equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
         lvl = ctx[174] if len(ctx) > 174 else 1
