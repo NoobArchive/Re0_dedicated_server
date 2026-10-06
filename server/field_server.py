@@ -55,6 +55,7 @@ MANOR_H = 120
 MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
 FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异常，放弃（服务端仅用于分数）
 MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=300000ms）；到点 → 结算(类型0)
+FINISH_GRACE_MS = 700     # 结算宽限：收到结束信号后等这么久，让客户端最后一批 C2F #12 领地格送达（防"最后一圈"漏结算）
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -367,6 +368,7 @@ class FieldSession:
         self.dead_until = {}            # 敌方 AI 死亡→重生时刻 {oid: now_ms}
         self.teams_out = set()          # 已出局的队伍索引
         self.finished = False           # 对局是否已结束（避免重复结算）
+        self.finish_deadline = None     # 结算预约时刻（None=未预约；到点由主循环 _finish_commit）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
         SESSIONS[conv] = self
@@ -608,12 +610,26 @@ class FieldSession:
         self.teams_out = set()
         self.manor_report_batches = 0
         self.manor_report_cells = 0
+        self.finish_deadline = None
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
-        """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
+        """对局结束：先"预约"——等 FINISH_GRACE_MS 让客户端把最后一批 `C2F #12` 领地格排空送达，
+        再由主循环调用 `_finish_commit()` 真正落盘结算（防止"最后一次圈地"漏结算）。"""
+        if self.finished or self.finish_deadline is not None:
+            return
+        self.finish_type = settlement_type
+        self.finish_self_out = self_out
+        self.finish_deadline = now_ms() + FINISH_GRACE_MS
+        log.info("conv=%08x FINISH scheduled type=%d selfOut=%s in %dms (grace for late C2F #12)",
+                 self.conv, settlement_type, self_out, FINISH_GRACE_MS)
+
+    def _finish_commit(self):
+        """结算落盘（由 `_finish_match` 预约、主循环在宽限期后调用）。"""
         import json
         if self.finished:
             return
+        settlement_type = self.finish_type
+        self_out = self.finish_self_out
         self.finished = True
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
         scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
@@ -1121,6 +1137,10 @@ def main():
             if sess.joined:
                 sess.drain_outbox(24)
                 sess.kcp.update(now)
+        # 结算宽限到点 → 落盘（等最后一批 #12 送达；见 _finish_match）
+        for sess in list(SESSIONS.values()):
+            if sess.joined and not sess.finished and sess.finish_deadline is not None and now >= sess.finish_deadline:
+                sess._finish_commit()
         # 经验水晶拾取检测（~5Hz）
         if now - last_exp_chk >= 200:
             last_exp_chk = now
