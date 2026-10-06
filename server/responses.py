@@ -686,6 +686,13 @@ def build_notify_collide_exp_unit(item_object_id: int, player_object_id: int) ->
     return bytes([26]) + (item_object_id & 0xFFFF).to_bytes(2, "little") + bytes([player_object_id & 0xFF])
 
 
+def build_notify_use_skill(object_id: int, level: int, skill_id: int) -> bytes:
+    """CF2C_UseSkill（Field 原生 #19，5 字节）：[u8 19][u8 objectID][u8 level][u16 skillID]
+    → 客户端对指定玩家调 `CPlayer::UseSkill(player, skillID, level, true)`（其他人的技能动作）。"""
+    return (bytes([19, object_id & 0xFF, level & 0xFF])
+            + (skill_id & 0xFFFF).to_bytes(2, "little"))
+
+
 def build_notify_cooldown_done(skill_id: int) -> bytes:
     """CF2C_NotifyCooldownDone（Field 原生 #20，3 字节）：[u8 20][u16 skillID]。
     → `CFightCalculator::ClearSkillCooldown` + app vtable+220（`PostEndCooling` 重新启用技能键）。

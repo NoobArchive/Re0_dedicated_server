@@ -28,7 +28,7 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
                         build_notify_team_out, build_notify_property_change,
                         build_notify_collide_drop_out, build_notify_collide_exp_unit,
-                        build_notify_cooldown_done)
+                        build_notify_cooldown_done, build_notify_use_skill)
 
 # 是否发 #22 CF2C_NotifyObservedPlayer。发了镜头才跟随本机（角色可见），但会打开“观战”UI。
 SEND_OBSERVED = False
@@ -234,6 +234,37 @@ C2F_EXIT_ROOM = 5
 C2F_SEND_SCRIPTED_CMD = 7
 C2F_RHYTHM = 8              # CPlayerClient::NotifyRhythm（[8][valuation 0..3]）
 C2F_CHECK_CONNECT = 9
+C2F_USE_SKILL = 10          # CPlayerClient::UseSkill：技能使用
+
+
+def _load_skill_cd():
+    """从 gx_dump 的 config/skill/skilllevel.txt 读 (skillID, level) -> nCD(ms)。"""
+    p = (Path(__file__).resolve().parents[4]
+         / "_agent-sandbox" / "gx_dump" / "config" / "skill" / "skilllevel.txt")
+    tbl = {}
+    try:
+        raw = p.read_bytes()
+        t = None
+        for enc in ("utf-16", "utf-8-sig", "latin-1"):
+            try:
+                t = raw.decode(enc)
+                break
+            except Exception:
+                continue
+        for line in (t or "").replace("\r", "").split("\n")[1:]:
+            c = line.split("\t")
+            if len(c) >= 5:
+                try:
+                    tbl[(int(c[0]), int(c[2]))] = int(c[4])
+                except ValueError:
+                    pass
+        log.info("skilllevel.txt loaded: %d (skill,level)->CD entries (%s)", len(tbl), p)
+    except Exception as e:  # noqa: BLE001
+        log.info("skilllevel.txt not loaded (%s); default CD 10s in use", e)
+    return tbl
+
+
+SKILL_CD = _load_skill_cd()
 # F2C
 F2C_CHECK_CONNECT_REPLY = 18
 F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
@@ -273,6 +304,7 @@ class FieldSession:
         self.kill_count = 0             # 击杀数
         self.kill_score = 0             # 击杀分
         self.battle_kills = {}          # 本局击杀明细 {被击杀AI的objectID: 次数}
+        self.skill_cd = {}              # 技能冷却：{skillID: 到期 now_ms}
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.join_ms = now_ms()
         self.last_seen_ms = 0
@@ -414,6 +446,7 @@ class FieldSession:
         self.rhythm_counts = [0, 0, 0, 0]
         self.rhythm = 0
         self.client_stru = {}
+        self.skill_cd = {}
 
     def _finish_match(self, settlement_type: int = 2, self_out: bool = False):
         """对局结束 → 写 `saves/field_result_<account>.json`；World 轮询后下发 `#27` 结算。"""
@@ -624,7 +657,7 @@ class FieldSession:
         msg_id = payload[0]
         body = payload[1:]
         # 调试：记录所有 C2F（找技能/碰撞等未识别消息）。看够了可删。
-        if msg_id not in (2, 3):      # #2 移动 / #3 位置流 太频繁，默认静音
+        if msg_id not in (2, 3, 4, 7, 8):   # 移动/位置/地块/脚本/节奏 太频繁，静音
             log.info("C2F #%d len=%d payload=%s", msg_id, len(payload), payload[:40].hex())
         if msg_id == C2F_CHECK_CONNECT:
             # 客户端(重)连接 = 新一局：解除"结算后停止发送"的封印，否则 #18 会被跳过 → 永远进不去
@@ -749,6 +782,17 @@ class FieldSession:
                     self.combo_score += ratio_by_count(self.combo)
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
+        elif msg_id == C2F_USE_SKILL:
+            # [10][u8 level][u16 skillID][u16 x][u16 y][u16 tx][u16 ty][u32] —— 技能使用
+            level = body[0] if len(body) >= 1 else 0
+            skill_id = int.from_bytes(body[1:3], "little") if len(body) >= 3 else 0
+            cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 10000
+            log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms -> #19 broadcast, #20 later",
+                     self.conv, skill_id, level, cd)
+            # 广播给其他人看到技能动作（F2C #19）
+            self.broadcast(build_notify_use_skill(self.object_id, level, skill_id), exclude_self=True)
+            # 到点给本机回 #20 复位技能键
+            self.skill_cd[skill_id] = now_ms() + cd
         elif msg_id == C2F_SEND_SCRIPTED_CMD:
             # C2F #7 = CSendScriptedCmd（客户端脚本/GM）。方案B下客户端本地判死：
             #   本机死亡 → "@SELFOUT"；某个敌方(AI)死亡 → "@ENEMYOUT <objectID>"。
@@ -863,6 +907,10 @@ def main():
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished and (now - s.join_ms) >= MATCH_LIMIT_MS:
                     s._finish_match(0)
+                # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
+                for sid in [k for k, until in s.skill_cd.items() if now >= until]:
+                    s.send_field(build_notify_cooldown_done(sid))
+                    del s.skill_cd[sid]
             first = next((s for s in SESSIONS.values() if s.joined), None)
             if first is not None:
                 first.broadcast_score()
