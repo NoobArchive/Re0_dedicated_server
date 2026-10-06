@@ -1135,6 +1135,7 @@ def main():
     sock.settimeout(0.01)   # 短超时：让 #17 发送队列能按节奏摊开 + kcp.update 更频繁（稳 ping）
     last_bc = 0
     last_exp_chk = 0
+    last_kcpstate = 0
     while True:
         now = now_ms()
         # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
@@ -1152,6 +1153,16 @@ def main():
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
                     s.check_exp_pickup()
+        # KCP 状态巡检（诊断"服务端→客户端卡住"）：snd_una==snd_nxt=全部已 ACK；sndbuf/sndq=滞留；
+        # rmtwnd=客户端窗口（0=客户端队列满不消费）；rcvq=服务端待消费。
+        if now - last_kcpstate >= 2000:
+            last_kcpstate = now
+            for s in list(SESSIONS.values()):
+                if s.joined and not s.finished:
+                    k = s.kcp
+                    log.info("KCPSTATE conv=%08x una=%d nxt=%d rcv=%d sndbuf=%d sndq=%d rcvq=%d rmtwnd=%d rto=%d probe=%d",
+                             s.conv, k.snd_una, k.snd_nxt, k.rcv_nxt, len(k.snd_buf), len(k.snd_queue),
+                             len(k.rcv_queue), k.rmt_wnd, k.srx_rto, k.probe)
         if now - last_bc >= 1000:
             last_bc = now
             # 对局倒计时：到点 → 结算（类型 0=时间到）。这是最可靠的结束条件。
