@@ -789,12 +789,10 @@ class FieldSession:
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         elif msg_id == C2F_USE_SKILL:
-            # [10][u8 ?][u8 ?][u8 skillID][u16 x][u16 y][u16 tx][u16 ty][u32] —— 技能使用
-            # （实测 payload 0a 05 0006 c8034806... → skillID 在 body[2]=6）
-            level = body[0] if len(body) >= 1 else 0
-            skill_id = body[2] if len(body) >= 3 else 0
-            if not skill_id and len(body) >= 3:
-                skill_id = int.from_bytes(body[1:3], "little")
+            # [10][u16 skillID][u8 level][u16 x][u16 y][u16 tx][u16 ty][u32] —— 技能使用
+            # （实测 payload 0a 0600 06 c8034806...：skillID=6 在 body[0:2] 的 u16，level 在 body[2]）
+            skill_id = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+            level = body[2] if len(body) >= 3 else 0
             # 技能 CD 用 skilllevel.txt 的 nCD（每个 skill×level 各自的值；constant.txt 的
             # SkillCD/SkillSpeed/SkillTime 是旧单技能系统的残留，不用）
             cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 15000
