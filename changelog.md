@@ -10,6 +10,47 @@
 
 ## 2026-10-06
 
+### ★里程碑：领地同步根治定案 —— 决定「客户端上报领地变化」（待实现）
+- **实测结论**：服务端从稀疏 C2F（`#2`/`#3`/`#4`）自行重算的领地与客户端本地圈地（方案B）始终对不齐，
+  **斜角法**（快速旋转方向斜向走位）时尤甚，表现为：概率性断连、远程/弹道吃经验水晶、
+  服务端侧"灭队"（排行榜归 0，而客户端侧两队仍显示正常存活）。分数已改用客户端上报、不受影响，
+  但**一切依赖服务端领地的判定（拾取/击杀/重生/团灭）都不可靠** → 多客户端联机前必须根治。
+  （`b589aeb` 停用填充判死、`8775ce5` 3×3 实心拾取 + 全队死才归 0 均为治标。）
+- **决策**：改为**客户端上报领地变化**，服务端 `TERRITORY` 由"重算猜测"变为"照抄上报"。
+- **实现路径**（`libShellClient.so` 代码补丁；Lua 侧没有枚举格子的 API、只有 `GetManor():GetNodeCount()`，
+  所以必须做 native trampoline/code cave，非 NOP 级）：
+  - 钩子点（native，已核对符号）：
+    `CManor::OnNewAddUnit` @ `0x33d990`、`CManor::OnRemoveUnit` @ `0x33e138`、`CManor::AddManorUnit` @ `0x33e424`；
+    客户端子类：`CManorClient::OnNewAddUnit` @ `0x392c50`、`CManorClient::AddManorUnit` @ `0x392f00`。
+  - 通道：复用 `C2F #7 CSendScriptedCmd`，形如 `@CELL <x> <y> <+1/-1>`（可批量合并发送）。
+- **完成后收尾**：删除服务端自算领地路径（含已停用的 `check_ai_kills` 等），拾取/击杀/出局/重生全部改用上报领地。
+- 完整方案见 `NEXT-SESSION-4.md` §1。
+
+### Field：实测反馈修复 + 重生/出局重写 + 每队 2 人 — `31516cd`…`8775ce5`
+- **技能升级不再清 CD**：升级路径补发 `#20` 会让 CD 立刻结束、短间隔升级时技能效果叠加 → 已移除（升级只更新等级显示）。
+- **水晶拾取收紧**：领地判定收紧为 **3×3 全属于自己的实心领地**（原"本格+十字邻格"），
+  滤除"单格宽幽灵长条/斜角细线"导致的远程吃水晶。
+- **队伍分数不再误归 0**：敌方队伍分数只有**全员都死**才归 0（杀一个队员不再清零）。
+- **停用 `check_ai_kills()`**：原"填充覆盖 AI 出生点即判死"被幽灵领地污染（排行榜归 0/已出局）→ 停用；击杀只信客户端 `@ENEMYOUT`。
+- **重生点安全化 `_safe_spawn(team)`**：在队伍出生点 ±`Teambattlerebornsaferange`(10) 格内找仍属本队的格子；**已出局队伍不再重生**。
+- **每队 2 人**：`A1/A2`、`B1/B2`、`C1/C2`（objectID 1/4、2/5、3/6），结算 teams 2 人/队。
+- **重生 B**：死亡 → 3s 重生 CD（`constant.txt Rebirth=3000`）→ 服务端重发 `#2`(+`#11`+`#20`)，AI 同样 3s 重生；
+  出局判定重写为**仅"该队全员同时死亡"才出局**（`#16`）。
+
+### Field：经验地块系统（#25/#26 + #23 Exp/Level；C2F #3 位置流接入）— `3592c53`…`2a37945`
+- 开局铺 60 颗水晶（`ExpManorCount`，id 1000+，网格间距 `ExpManorSpace`）；
+  **F2C #25 `CF2C_NotifyExpManorCreate`** = `[25][u32 n][n×u16 id][n×u32 pos]`（pos 为 logic 像素）。
+- 拾取：玩家格距 ≤ `PickExpRange`(3) **或** 水晶格被己方实心领地覆盖 → **F2C #26** + `+100`（`ExpManorGainExp`）
+  → 按 `explevel.txt` 的 `wholeExp` 升级 → `#23 prop6=Exp / prop7=Level`。实测可拾取/升级。
+- **`C2F #3`**（`[3][u16 x][u16 y][u32]`，logic 像素）接入维护玩家格坐标（此前未处理 → 拾取判定不触发）。
+- ⚠️ `_reset_match_state()` 必须在 `C2F #0` 处理**最前面**——放到 join 之后会把刚建的经验地块/经验/等级清掉（踩过）。
+
+### Field：技能使用闭环（`#11 +8` 技能等级 / `#20` 复位 / `#19` 广播）— `7d2f7a1`…`f377cbf`
+- **C2F #10** = `[10][u16 skillID][u8 level][u16 x][u16 y][u16 tx][u16 ty][u32]`（skillID 在前、level 在后）；
+  → 广播 **F2C #19**；按 **`skilllevel.txt nCD`** 到点回 **F2C #20**（`ClearSkillCooldown`+`PostEndCooling`）。
+- **`#11 +8` = 主动技能等级**（不填 → 客户端 `GetSkill(id,0)` 找不到 → 技能放不出）；开局补发 `#20` 点亮默认 disabled 的技能键。
+- **发送顺序**：`#11` → `#23 Exp/Level` → `#20` 压最后（升级路径会重置技能 CD）。
+
 ### Field：服务端复刻原版计分（体积/连击/击杀）+ 结算击杀明细
 - **计分改由服务端算**：方案B下客户端在**服务器模式不本地计分**——`CPlayerClient::NotifyRhythm` 对
   roomType 非 {0,3,6} 只发 `C2F #8`、**不调** `CPlayer::NotifyRhythm`；`CPlayerClient::KilledByPlayer` 同理。
