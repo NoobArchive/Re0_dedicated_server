@@ -202,6 +202,7 @@ class Match:
 
     def __init__(self):
         self.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+        self.territory_owner = bytearray([0xFF]) * (MANOR_W * MANOR_H)   # ★格→成员oid（成员领地分；2026-10-08 第7轮）
         self.ai_dead: set[int] = set()
         self.ai_dead_until: dict[int, int] = {}     # AI 死亡→重生时刻（Match 级；多客户端去重用）
         self.ai_pos: dict[int, tuple[int, int]] = {}
@@ -217,6 +218,7 @@ class Match:
 MATCH = Match()
 # 兼容旧引用（dict/set 是同一对象；territory 在 reset 时重新绑定到模块全局）
 TERRITORY = MATCH.territory
+TERRITORY_OWNER = MATCH.territory_owner
 AI_DEAD = MATCH.ai_dead
 AI_POS = MATCH.ai_pos
 DROPS = MATCH.drops
@@ -224,9 +226,11 @@ DROP_ID_NEXT = MATCH.drop_id_next
 
 
 def territory_reset():
-    global TERRITORY
+    global TERRITORY, TERRITORY_OWNER
     MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     TERRITORY = MATCH.territory
+    MATCH.territory_owner = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    TERRITORY_OWNER = MATCH.territory_owner
     AI_DEAD.clear()
     MATCH.ai_dead_until.clear()
     AI_POS.clear()
@@ -239,10 +243,14 @@ def territory_reset():
     MATCH.join_ms = now_ms()
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
+        # ★初始领地由队内两名成员**平摊**（棋盘切分）：成员领地分的起点（2026-10-08 第7轮）
+        m_a, m_b = TEAM_MEMBER_OIDS[idx] if idx < len(TEAM_MEMBER_OIDS) else (idx + 1, idx + 1)
         for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
             base = y * MANOR_W
             for x in range(max(0, cx - TEAM_HALF), min(MANOR_W, cx + TEAM_HALF + 1)):
-                TERRITORY[base + x] = mark
+                i = base + x
+                TERRITORY[i] = mark
+                TERRITORY_OWNER[i] = m_a if ((x + y) & 1) == 0 else m_b
 
 
 def ctx_name(ctx: bytes) -> str:
@@ -254,23 +262,25 @@ def ctx_name(ctx: bytes) -> str:
 
 
 def broadcast_score():
-    """排行榜（Match 级唯一权威：一次算 3 队并发给所有会话，避免各会话各发一份互相覆盖）。"""
+    """排行榜 F2C #14（Match 级唯一权威）：**每条=一名成员**（objectID=玩家坑位 1..6）。
+
+    客户端 `CWndMainRank2:UpdateRank`：按 `manorID` 把条目分组 → **队伍分 = 成员分之和**；
+    "我的积分" = 条目中 `objectID == directorID` 的那条 → 必须传**自己的 objectID**（成员个人分）。
+    """
     entries = []
-    for i in range(len(TEAM_SPAWNS)):
-        sess = next((s for o, s in MATCH.reals.items()
-                     if SLOT_TEAM.get(o) == i and s.joined and not s.finished), None)
-        if sess is not None:
-            area = territory_score(i) or (getattr(sess, "client_stru", None) or {}).get("area") or 0
+    for oid in sorted(SLOT_TEAM):
+        sess = MATCH.reals.get(oid)
+        if sess is not None and sess.joined:
+            area = member_area(oid)
             area += area * sess.magic_score_bonus(1) // 10000
             combo = sess.combo_score + sess.combo_score * sess.magic_score_bonus(2) // 10000
             sc = area + sess.kill_score + combo
         else:
-            dead = (i in MATCH.teams_out) or all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i])
-            sc = 0 if dead else territory_score(i)
-        entries.append((i + 1, sc))
+            sc = member_area(oid)          # 占位 AI：只有（初始）领地分
+        entries.append((oid, sc))
     for s in list(SESSIONS.values()):
         if s.joined:
-            s.send_field(build_notify_sys_score(entries, director_id=s.manor_index + 1))
+            s.send_field(build_notify_sys_score(entries, director_id=s.object_id))
 
 
 def _member_dead(oid: int) -> bool:
@@ -349,6 +359,11 @@ def territory_score(manor_index: int) -> int:
         if v != 0xFF and (v >> 4) == manor_index:
             n += 1
     return n
+
+
+def member_area(oid: int) -> int:
+    """★成员领地分（2026-10-08 第7轮）：该成员名下格数（bytearray.count，C 速度）。"""
+    return TERRITORY_OWNER.count(oid)
 
 
 def _fill_enclosed(trail_cells, manor_index: int, color: int) -> int:
@@ -980,7 +995,12 @@ class FieldSession:
                  self.conv, settlement_type, self_out, FINISH_GRACE_MS)
 
     def _finish_commit(self):
-        """结算落盘（由 `_finish_match` 预约、主循环在宽限期后调用）。"""
+        """结算落盘（由 `_finish_match` 预约、主循环在宽限期后调用）。
+
+        ★成员级结算（2026-10-08 第7轮）：领地分按**成员归属**（新领地归绘制者、初始领地两人平摊）；
+        `teams` 名单按 `MATCH.reals` 填**两个坑位**的真实数据（原来第二坑永远是占位名，两个真人挤在第一位）；
+        `playerRank` = 本机在队内的坑位序号（0/1）——原来写死 0 会让两个真人都显示在同一位置。
+        """
         import json
         if self.finished:
             return
@@ -988,58 +1008,67 @@ class FieldSession:
         self_out = self.finish_self_out
         self.finished = True
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
-        scores = [territory_score(i) for i in range(len(TEAM_SPAWNS))]
-        # 服务端计分（复刻原版）：体积 = 领地格数。方案C 后领地由客户端精确上报（且发 #7 前会**全量排空**），
-        # 故**优先用服务端 territory_score(0)**（覆盖"最后一次圈地"），客户端 @SCORE 仅兜底。
-        cli_area = (getattr(self, "client_stru", None) or {}).get("area") or 0
-        my_area = scores[self.manor_index] or cli_area
-        # Magic 5/6 等：领地/节奏分的万分比加成（结算与排行榜口径一致）
-        my_area += my_area * self.magic_score_bonus(1) // 10000
-        _combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
-        my_all = my_area + self.kill_score + _combo
-        # 用 World 落盘的 SPlayerContex 取真实 名字/头像/皮肤（结算页显示用）
+
+        def _sess_score(sess):
+            """成员个人分 → (all, area, combo)（领地=自己的格 + Magic 加成；与 #14 同口径）。"""
+            area = member_area(sess.object_id)
+            if area == 0:      # 兜底：客户端 @SCORE 上报的领地格数
+                area = (getattr(sess, "client_stru", None) or {}).get("area") or 0
+            area += area * sess.magic_score_bonus(1) // 10000
+            combo = sess.combo_score + sess.combo_score * sess.magic_score_bonus(2) // 10000
+            return area + sess.kill_score + combo, area, combo
+
+        def _slot_data(oid):
+            """坑位（1..6）显示数据：真人 → 真实账号/名字/头像/皮肤/个人分；占位 AI → 名额+领地分。"""
+            team, ix = SLOT_TEAM.get(oid, 0), SLOT_IDX.get(oid, 0)
+            sess = MATCH.reals.get(oid)
+            if sess is not None and sess.joined:
+                c = sess._ctx if len(sess._ctx) >= SPC_SIZE else load_field_contex(sess.account)
+                all_score, _a, _c2 = _sess_score(sess)
+                return {"account_id": sess.account, "name": ctx_name(c), "object_id": oid,
+                        "equip_id": int.from_bytes(c[14:16], "little", signed=True) if len(c) >= 16 else 1,
+                        "head_icon_id": int.from_bytes(c[12:14], "little", signed=True) if len(c) >= 14 else 0,
+                        "ladder_star": 0, "all_score": all_score}
+            return {"account_id": 0, "name": TEAM_NAMES[team][ix], "object_id": oid,
+                    "equip_id": 2 + team, "head_icon_id": 0, "ladder_star": 0,
+                    "all_score": member_area(oid)}
+
+        # 本机（结算主体）的个人分与显示数据
+        my_all, my_area, _combo = _sess_score(self)
         ctx = load_field_contex(self.account)
-        my_name, my_head, my_equip = "Painter", 0, 1
-        if len(ctx) >= SPC_SIZE:
-            nm = ctx[195:195 + 22].split(b"\x00", 1)[0].decode("utf-8", "replace")
-            if nm:
-                my_name = nm
-            my_head = int.from_bytes(ctx[12:14], "little", signed=True)
-            my_equip = int.from_bytes(ctx[14:16], "little", signed=True)
-        labels = [TEAM_NAMES[i][0] for i in range(len(TEAM_SPAWNS))]
-        labels[self.manor_index] = my_name
+        my_name = ctx_name(ctx)
+        my_equip = int.from_bytes(ctx[14:16], "little", signed=True) if len(ctx) >= 16 else 1
+
+        def _slot_name(oid: int) -> str:
+            """击杀明细里的死者名（真人用真名，AI 用名额名）。"""
+            s2 = MATCH.reals.get(oid)
+            if s2 is not None and s2.joined:
+                return ctx_name(s2._ctx)
+            t, ix = SLOT_TEAM.get(oid, 0), SLOT_IDX.get(oid, 0)
+            return TEAM_NAMES[t][ix] if t < len(TEAM_NAMES) else f"AI{oid}"
+
         # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
         battle_info = []
         for _oid, _cnt in sorted(self.battle_kills.items()):
-            deader = labels[_oid - 1] if 1 <= _oid <= len(labels) else f"AI{_oid}"
             battle_info.append({
-                "killer_name": my_name, "deader_name": deader,
+                "killer_name": my_name, "deader_name": _slot_name(_oid),
                 "killer_equip": my_equip, "deader_equip": 1, "count": _cnt,
                 "killer_account": self.account, "deader_account": 0,
                 "killer_object": self.object_id, "deader_object": _oid,
             })
-        # 每队 2 人（第二人名字与 #2 里注册的 TEAM_NAMES[team][1] 一致；分数记在第一格）
-        second = [TEAM_NAMES[i][1] for i in range(len(TEAM_SPAWNS))]
-        teams = [[
-            {"account_id": (self.account if i == self.manor_index else 0),
-             "name": labels[i] if i < len(labels) else f"AI{i}",
-             "object_id": i + 1,
-             "equip_id": (my_equip if i == self.manor_index else 1),
-             "head_icon_id": (my_head if i == self.manor_index else 0),
-             "ladder_star": 0, "all_score": (my_all if i == self.manor_index else scores[i])},
-            {"account_id": 0, "name": second[i] if i < len(second) else f"AI{i}b",
-             "object_id": i + 4, "equip_id": 2 + i, "head_icon_id": 0,
-             "ladder_star": 0, "all_score": 0},
-        ] for i in range(len(TEAM_SPAWNS))]
-        # 名次：把 teams 按分数降序重排（客户端首屏"完胜/失败"由列表顺序+teamRank 决定）；
+        # 每队 2 个坑位（1/4、2/5、3/6）——两个真人都按坑位填真实数据
+        teams = [[_slot_data(i + 1), _slot_data(i + 4)] for i in range(len(TEAM_SPAWNS))]
+        # 名次：队伍分 = 成员分之和（与客户端排行榜同口径）降序重排；
         # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
-        order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+        team_totals = [sum(m["all_score"] for m in t) for t in teams]
+        order = sorted(range(len(team_totals)), key=lambda i: team_totals[i], reverse=True)
         if self_out:
             order.remove(self.manor_index)
-            order.append(self.manor_index)   # 己方出局 → 挪到最后（原来写死 0：非 A 队会挪错）
+            order.append(self.manor_index)   # 己方出局 → 挪到最后
         my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
-        data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
+        data = {"settlementType": settlement_type, "teamRank": my_rank,
+                "playerRank": SLOT_IDX.get(self.object_id, 0),   # ★本机队内坑位序号（0/1）
                 "runTime": int((now_ms() - (MATCH.join_ms or self.join_ms)) // 1000) & 0xFFFFFFFF,
                 "allScore": my_all,
                 "areaScore": my_area,
@@ -1053,9 +1082,9 @@ class FieldSession:
                 "teams": teams}
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
-        log.info("conv=%08x MATCH FINISHED type=%d srvScore=%d area=%d kill=%d(%d) combo=%d maxCombo=%d all=%d coins=%d -> field_result_%d.json",
-                 self.conv, settlement_type, scores[self.manor_index], my_area, self.kill_score, self.kill_count,
-                 self.combo_score, self.max_combo, my_all, self.pickup_coin, self.account)
+        log.info("conv=%08x MATCH FINISHED type=%d myAll=%d area=%d kill=%d(%d) combo=%d maxCombo=%d coins=%d -> field_result_%d.json",
+                 self.conv, settlement_type, my_all, my_area, self.kill_score, self.kill_count,
+                 _combo, self.max_combo, self.pickup_coin, self.account)
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
@@ -1414,9 +1443,13 @@ class FieldSession:
                     i2 = my * MANOR_W + mx
                     if op == 1:
                         TERRITORY[i2] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
+                        TERRITORY_OWNER[i2] = self.object_id          # ★新领地归绘制者（成员分）
                         applied += 1
                     elif op == 2:
-                        TERRITORY[i2] = 0xFF
+                        v = TERRITORY[i2]
+                        if v == 0xFF or (v >> 4) == self.manor_index:  # 已被敌队覆盖则不回删（防竞态）
+                            TERRITORY[i2] = 0xFF
+                            TERRITORY_OWNER[i2] = 0xFF
                         applied += 1
                 self.manor_report_batches += 1
                 self.manor_report_cells += applied
@@ -1440,7 +1473,11 @@ class FieldSession:
                         self.max_combo = self.combo
                         # HUD 最高连击（F2C #23 → prop5）
                         self.send_field(build_notify_property_change(5, self.max_combo))
-                    self.combo_score += ratio_by_count(self.combo)
+                    _d = ratio_by_count(self.combo)
+                    if _d:
+                        self.combo_score += _d
+                        # ★连击分实时推 HUD（eSPT32_ComboScore=18；原来对局中从不推送 → 不涨）
+                        self.send_field(build_notify_property_change(18, self.combo_score))
             # C2F #8 = 本机节奏判定（valuation 0..3），中继给其他人（F2C #7 NotifySetRhythmValue）
             self.broadcast(build_notify_set_rhythm_value(self.object_id, val), exclude_self=True)
         elif msg_id == C2F_USE_SKILL:
