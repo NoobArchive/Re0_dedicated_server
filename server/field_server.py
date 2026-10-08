@@ -742,7 +742,29 @@ class FieldSession:
         if oid not in SLOT_TEAM:
             return                                  # 非法/未知对象ID（保底）
         if oid in MATCH.reals:
-            return                                  # 真人坑位：由本人 @SELFOUT 上报，勿当 AI
+            # ★真人坑位（2026-10-08 第 7 轮·续）：
+            #  ① 受害方本人 `@SELFOUT` 是首选权威（正常死亡路径）；
+            #  ② 但**碰撞类判死**（铁头/铜墙铁壁）只发生在**击杀方客户端**（受害方客户端没有盾状态）
+            #     → 击杀方上报 `@ENEMYOUT <victim> <killer>` → 服务端在这里**权威强杀**：
+            #     #3 只发给**除击杀方外**的会话（击杀方本地已处理过，防止"二次死亡"崩溃）。
+            victim = MATCH.reals[oid]
+            if killer_oid and killer_oid != oid and not victim.dead and not victim.finished:
+                _k = MATCH.reals.get(killer_oid)
+                if _k is not None and _k.joined and not _k.finished:
+                    victim.dead = True
+                    victim.respawn_at = now_ms() + REBIRTH_MS
+                    _msg = build_notify_player_destroy(oid, killer_oid)
+                    for _s in list(SESSIONS.values()):
+                        if _s.joined and not _s.finished and _s is not _k:
+                            _s.send_field(_msg)
+                    _k._credit_kill(oid, base=victim.last_px, level=victim.level)
+                    log.info("conv=%08x PVP KILL victim=%d by=%d (client-judged; #3 to all but killer)",
+                             self.conv, oid, killer_oid)
+                    eval_teams_out()
+                    return
+            log.info("conv=%08x ENEMYOUT real-victim oid=%d killer=%d ignored (dead=%s)",
+                     self.conv, oid, killer_oid, victim.dead)
+            return
         if oid in MATCH.ai_dead_until:
             return                                  # 同一 AI 的死亡已被（别人）上报过
         # ★归属：优先客户端上报的真人 killer，否则上报者本人
@@ -758,17 +780,23 @@ class FieldSession:
             log.info("conv=%08x ENEMYOUT oid=%d 己方成员死亡 → 只登记不记击杀", self.conv, oid)
             eval_teams_out()
             return
-        _creditor.battle_kills[oid] = _creditor.battle_kills.get(oid, 0) + 1
-        _creditor.kill_count = sum(_creditor.battle_kills.values())
-        # Magic 4/16（击杀分加成，万分比）——复刻 CPlayer::KilledByPlayer 里 prop19 的用法
-        _kb = _creditor.magic_score_bonus(0)
-        _creditor.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
-        _creditor._spawn_death_drops(oid)           # 死亡掉落（#8；按死者等级；Magic14 用击杀者的）
-        _creditor.send_field(build_notify_property_change(1, _creditor.kill_count))
-        _creditor.send_field(build_notify_property_change(16, _creditor.kill_score))
+        _creditor._credit_kill(oid)                 # 死亡掉落（#8；按死者等级；Magic14 用击杀者的）
         log.info("conv=%08x ENEMYOUT oid=%d by=%d kills=%d killScore=%d dead=%s",
                  self.conv, oid, _creditor.object_id, _creditor.kill_count, _creditor.kill_score, sorted(AI_DEAD))
         eval_teams_out()                            # Match 级出局/胜负判定
+
+    def _credit_kill(self, victim_oid: int, base=None, level: int = 1):
+        """击杀者侧记分（复刻 `CPlayer::KilledByPlayer`）：明细/击杀数/击杀分（Magic 4/16）+ 掉落（Magic 14）。
+
+        base/level 仅真人死者需要（掉落位置/等级）；AI 传 `base=None` → 按 `MATCH.reals`/`AI_POS` 兜底。
+        """
+        self.battle_kills[victim_oid] = self.battle_kills.get(victim_oid, 0) + 1
+        self.kill_count = sum(self.battle_kills.values())
+        _kb = self.magic_score_bonus(0)
+        self.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
+        self.send_field(build_notify_property_change(1, self.kill_count))
+        self.send_field(build_notify_property_change(16, self.kill_score))
+        self._spawn_death_drops(victim_oid, base=base, level=level)
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
@@ -1523,6 +1551,11 @@ class FieldSession:
             #   本机死亡 → "@SELFOUT"；某个敌方(AI)死亡 → "@ENEMYOUT <objectID>"。
             import re
             if b"@SELFOUT" in payload:
+                if self.dead and not self.finished:
+                    # ★去重（第 7 轮·续）：服务端可能已通过 PvP 强杀（铁头等）判定本会话死亡 →
+                    #   受害方客户端随后收到 #3 本地死亡再报的 @SELFOUT 必须忽略
+                    log.info("conv=%08x SELFOUT ignored (already dead)", self.conv)
+                    return
                 # 方案B + **重生 B**：本机死亡 ≠ 队伍出局 —— 进入重生 CD（constant.txt Rebirth=3000ms），
                 # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（Match 级 `eval_teams_out()`）。
                 # ★击杀归属（第 7 轮）：`@SELFOUT <killerOid>`（旧客户端无参数 → killer=0=无击杀者）
@@ -1535,19 +1568,11 @@ class FieldSession:
                         killer = None
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
-                # #3：有真人击杀者 → 传其 oid（对方客户端横幅/死亡动画与真人击杀一致）；
-                #     否则哨兵 0xFF（查不到该角色 → 仍走 KilledByPlayer+Die，**有死亡动画**；0 = 直接销毁无动画）
+                # #3：有真人击杀者 → 传其 oid；否则哨兵 0xFF（有死亡动画；0 = 直接销毁无动画）
                 self.broadcast(build_notify_player_destroy(self.object_id, killer_oid if killer else 0xFF),
                                exclude_self=True)
                 if killer is not None:
-                    # ★击杀者记分（口径同 on_enemy_killed）；掉落按**击杀者**的 Magic14
-                    killer.battle_kills[self.object_id] = killer.battle_kills.get(self.object_id, 0) + 1
-                    killer.kill_count = sum(killer.battle_kills.values())
-                    _kb = killer.magic_score_bonus(0)
-                    killer.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
-                    killer.send_field(build_notify_property_change(1, killer.kill_count))
-                    killer.send_field(build_notify_property_change(16, killer.kill_score))
-                    killer._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)
+                    killer._credit_kill(self.object_id, base=self.last_px, level=self.level)
                     log.info("conv=%08x SELFOUT killed BY oid=%d (killer kills=%d killScore=%d)",
                              self.conv, killer_oid, killer.kill_count, killer.kill_score)
                 else:
