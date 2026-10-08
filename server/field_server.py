@@ -17,6 +17,7 @@ KCP 段由 server/kcp.py 处理。
 from __future__ import annotations
 import argparse
 import logging
+import os
 import random
 import struct
 import time
@@ -307,8 +308,12 @@ C2F_CHECK_CONNECT = 9
 C2F_USE_SKILL = 10          # CPlayerClient::UseSkill：技能使用
 
 
-def _load_skill_cd():
-    """从 gx_dump 的 config/skill/skilllevel.txt 读 (skillID, level) -> nCD(ms)。"""
+# ---- Magic 表（config/skill/skilllevel.txt；Magic ID 语义见 docs/technical-overview §技能(V3)）----
+# 1速度 3视野 4击杀分加成 5圈地分加成 6节奏分加成 7铁头 8拾取范围 9固化 10死亡禁锢 11影分身 12隐身
+# 14掉落数 15音乐类型条件加分 16击杀次数条件加分 17连击条件加分 18团灭条件加分 20冷却缩减
+# 每行 magic = (id, time_ms, p1..p4)；p 语义随 id（4 = 万分比；8 = px；14 = 个数；20 = 万分比/毫秒）
+def _load_skill_table():
+    """从 gx_dump 的 config/skill/skilllevel.txt 读 (skillID, level) -> {"cd":ms, "magics":[...]}。"""
     p = (Path(__file__).resolve().parents[4]
          / "_agent-sandbox" / "gx_dump" / "config" / "skill" / "skilllevel.txt")
     tbl = {}
@@ -323,18 +328,35 @@ def _load_skill_cd():
                 continue
         for line in (t or "").replace("\r", "").split("\n")[1:]:
             c = line.split("\t")
-            if len(c) >= 5:
+            if len(c) >= 41:
                 try:
-                    tbl[(int(c[0]), int(c[2]))] = int(c[4])
+                    sid, lvl, cd = int(c[0]), int(c[2]), int(c[4])
                 except ValueError:
-                    pass
-        log.info("skilllevel.txt loaded: %d (skill,level)->CD entries (%s)", len(tbl), p)
+                    continue
+                magics = []
+                for k in range(6):
+                    b = 5 + k * 6
+                    try:
+                        mid = int(c[b])
+                        if mid:
+                            magics.append((mid, int(c[b + 1]), int(c[b + 2]),
+                                           int(c[b + 3]), int(c[b + 4]), int(c[b + 5])))
+                    except (ValueError, IndexError):
+                        pass
+                tbl[(sid, lvl)] = {"cd": cd, "magics": magics}
+        log.info("skilllevel.txt loaded: %d (skill,level) rows (%s)", len(tbl), p)
     except Exception as e:  # noqa: BLE001
         log.info("skilllevel.txt not loaded (%s); default CD 10s in use", e)
     return tbl
 
 
-SKILL_CD = _load_skill_cd()
+SKILL_TABLE = _load_skill_table()
+SKILL_CD = {k: v["cd"] for k, v in SKILL_TABLE.items()}   # 兼容旧引用
+
+# 本局音乐类型（Magic 15 判定：1 电音 / 2 摇滚 / 3 古典）。当前未知 → 0（不触发）。
+MUSIC_TYPE = 0
+# Magic 20 参数语义：True=万分比（p1/10000 缩减），False=毫秒（直接减）。待实机校准。
+MAGIC_CDR_IS_PERMILLE = True
 # F2C
 F2C_CHECK_CONNECT_REPLY = 18
 F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
@@ -380,6 +402,8 @@ class FieldSession:
         self.battle_kills = {}          # 本局击杀明细 {被击杀AI的objectID: 次数}
         self.skill_cd = {}              # 技能冷却：{skillID: 到期 now_ms}
         self.skill_id = 0               # 本机主动技能 ID（join 时从 ctx 取）
+        self.magic_active = {}          # 主动技能触发的限时 Magic：mid -> (到期 now_ms, p1..p4)
+        self.magic_perm = []            # 被动技能常驻 Magic：[(mid, p1, p2, p3, p4)]
         self.exp = 0                    # 对局内累计经验
         self.level = 1                  # 对局内等级
         self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
@@ -524,7 +548,9 @@ class FieldSession:
         """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。"""
         self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
         self.kill_count = sum(self.battle_kills.values())
-        self.kill_score = self.kill_count * KILL_PRIZE
+        # Magic 4/16（击杀分加成，万分比）——复刻 CPlayer::KilledByPlayer 里 prop19 的用法
+        _kb = self.magic_score_bonus(0)
+        self.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
         if oid in self.dead_until:
             return                                  # 同一次死亡重复上报
         self.dead_until[oid] = now_ms() + REBIRTH_MS
@@ -556,7 +582,7 @@ class FieldSession:
             return
         base = AI_POS.get(oid, TEAM_SPAWNS[0])
         lo, hi = DROP_RANGE[0]      # 占位 AI 无等级 → 按 1 级（2..4 个）
-        n = min(random.randint(lo, hi), DROP_MAX)
+        n = min(random.randint(lo, hi) + self.magic_drop_bonus(), DROP_MAX)   # Magic 14：掉落数加成
         cells = []
         for _ in range(n):
             for _try in range(24):
@@ -649,9 +675,10 @@ class FieldSession:
         if not DROPS:
             return
         px, py = self.last_px
+        rng = DROP_PICK_RANGE + self.magic_pickup_bonus_cells()   # Magic 8：拾取范围加成
         take = []
         for iid, (cx, cy) in DROPS.items():
-            near = abs(cx - px) <= DROP_PICK_RANGE and abs(cy - py) <= DROP_PICK_RANGE
+            near = abs(cx - px) <= rng and abs(cy - py) <= rng
             if not near and 0 <= cx < MANOR_W and 0 <= cy < MANOR_H:
                 v = TERRITORY[cy * MANOR_W + cx]
                 near = v != 0xFF and (v >> 4) == self.manor_index
@@ -668,6 +695,74 @@ class FieldSession:
             #   #23 由 handler 对 director 直接 SetSimple32Property，保证 HUD/计数一致）
             self.send_field(build_notify_property_change(0, self.pickup_coin))
             log.info("conv=%08x PICK drop id=%d @(%d,%d) coins=%d", self.conv, iid, cx, cy, self.pickup_coin)
+
+    # ---- Magic 效果（服务端侧；2026-10-08）----
+    def _magic_all(self):
+        """当前生效的全部 magic：常驻(被动) + 限时(主动技能，未过期)。元素 = (mid, p1, p2, p3, p4)。"""
+        out = list(self.magic_perm)
+        now = now_ms()
+        for mid, (until, p1, p2, p3, p4) in list(self.magic_active.items()):
+            if now < until:
+                out.append((mid, p1, p2, p3, p4))
+            else:
+                del self.magic_active[mid]
+        return out
+
+    def magic_pickup_bonus_cells(self) -> int:
+        """Magic 8：拾取范围加成（参数 px → 格）。"""
+        return sum(p1 for (mid, p1, *_) in self._magic_all() if mid == 8) // 16
+
+    def magic_drop_bonus(self) -> int:
+        """Magic 14：被击败方掉落道具数加成。"""
+        return sum(p1 for (mid, p1, *_) in self._magic_all() if mid == 14)
+
+    def magic_cdr(self) -> int:
+        """Magic 20：冷却缩减合计（万分比）。"""
+        return sum(p1 for (mid, p1, *_) in self._magic_all() if mid == 20)
+
+    def magic_score_bonus(self, kind: int) -> int:
+        """某类分数的万分比加成合计。kind: 0击杀 1领地 2节奏。
+
+        4/5/6 直接对应；15/16/17/18 为条件型（p1=判定值, p2=分数类型, p3=加成万分比）。
+        """
+        total = 0
+        for (mid, p1, p2, p3, _p4) in self._magic_all():
+            if mid == 4 and kind == 0:
+                total += p1
+            elif mid == 5 and kind == 1:
+                total += p1
+            elif mid == 6 and kind == 2:
+                total += p1
+            elif mid == 15 and p2 == kind and MUSIC_TYPE and p1 == MUSIC_TYPE:
+                total += p3
+            elif mid == 16 and p2 == kind and self.kill_count >= p1:
+                total += p3
+            elif mid == 17 and p2 == kind and self.max_combo >= p1:
+                total += p3
+            elif mid == 18 and p2 == kind and self.teams_out:
+                total += p3
+        return total
+
+    def _apply_skill_magics(self, skill_id: int, level: int) -> int:
+        """主动技能施放：登记其限时 Magic，返回该技能自带的 Magic20 冷缩（万分比）。"""
+        row = SKILL_TABLE.get((skill_id, level)) or SKILL_TABLE.get((skill_id, 1))
+        if not row:
+            return 0
+        now = now_ms()
+        cdr = 0
+        applied = []
+        for (mid, tm, p1, p2, p3, p4) in row["magics"]:
+            if mid in (1, 3):          # 速度/视野：客户端本地生效，服务端不管
+                continue
+            if mid == 20:
+                cdr += p1
+                continue
+            if tm > 0:
+                self.magic_active[mid] = (now + tm, p1, p2, p3, p4)
+                applied.append(mid)
+        if applied:
+            log.info("conv=%08x MAGIC active %s for skill %d lv%d", self.conv, applied, skill_id, level)
+        return cdr
 
     def gain_exp(self, amount: int):
         self.exp += amount
@@ -692,6 +787,8 @@ class FieldSession:
         self.rhythm = 0
         self.client_stru = {}
         self.skill_cd = {}
+        self.magic_active = {}
+        self.magic_perm = []
         self.exp = 0
         self.level = 1
         self.exp_units = {}
@@ -729,7 +826,10 @@ class FieldSession:
         # 故**优先用服务端 territory_score(0)**（覆盖"最后一次圈地"），客户端 @SCORE 仅兜底。
         cli_area = (getattr(self, "client_stru", None) or {}).get("area") or 0
         my_area = scores[0] or cli_area
-        my_all = my_area + self.kill_score + self.combo_score
+        # Magic 5/6 等：领地/节奏分的万分比加成（结算与排行榜口径一致）
+        my_area += my_area * self.magic_score_bonus(1) // 10000
+        _combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
+        my_all = my_area + self.kill_score + _combo
         # 用 World 落盘的 SPlayerContex 取真实 名字/头像/皮肤（结算页显示用）
         ctx = load_field_contex(self.account)
         my_name, my_head, my_equip = "Painter", 0, 1
@@ -776,7 +876,7 @@ class FieldSession:
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
                 "allScore": my_all,
                 "areaScore": my_area,
-                "comboScore": self.combo_score,
+                "comboScore": _combo,
                 "killScore": self.kill_score,
                 "killCount": self.kill_count,
                 "pickupCoin": self.pickup_coin,
@@ -850,7 +950,10 @@ class FieldSession:
         for i in range(len(TEAM_SPAWNS)):
             if i == 0:
                 area = territory_score(0) or (getattr(self, "client_stru", None) or {}).get("area") or 0
-                sc = area + self.kill_score + self.combo_score
+                # Magic 5/15/…（领地分）、6/…（节奏分）万分比加成
+                area += area * self.magic_score_bonus(1) // 10000
+                combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
+                sc = area + self.kill_score + combo
             else:
                 # 队伍分数：只有"全队成员都死"才归 0（单个队员死了不归 0；幽灵领地也不再清零）
                 dead = all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i]) if i < len(TEAM_MEMBER_OIDS) else False
@@ -974,6 +1077,30 @@ class FieldSession:
             # 主动技能：ctx +18 = skillID, +174 = skillMaxLevel
             skill_id = int.from_bytes(ctx[18:20], "little", signed=True) if len(ctx) >= 20 else 0
             skill_lvl = ctx[174] if len(ctx) > 174 else 1
+            # 被动技能（ctx +175 i16[5] ID / +185 u8[5] 等级）→ 常驻 Magic（服务端侧生效）
+            self.magic_perm = []
+            for _k in range(5):
+                if len(ctx) < 187:
+                    break
+                _pid = int.from_bytes(ctx[175 + 2 * _k:177 + 2 * _k], "little", signed=True)
+                _plv = ctx[185 + _k] if len(ctx) > 185 + _k else 0
+                _row = (SKILL_TABLE.get((_pid, _plv)) or SKILL_TABLE.get((_pid, 1))) if _pid else None
+                if _row:
+                    for (_mid, _tm, _p1, _p2, _p3, _p4) in _row["magics"]:
+                        if _mid not in (1, 3):     # 速度/视野客户端本地处理
+                            self.magic_perm.append((_mid, _p1, _p2, _p3, _p4))
+            # 测试覆盖：RE0_TEST_PASSIVES="101:6,104:6,114:6"（绕过存档装备，便于验证 Magic 效果）
+            for _spec in (os.environ.get("RE0_TEST_PASSIVES") or "").split(","):
+                try:
+                    _pid, _plv = (int(x) for x in _spec.strip().split(":"))
+                except ValueError:
+                    continue
+                _row = SKILL_TABLE.get((_pid, _plv)) or SKILL_TABLE.get((_pid, 1))
+                if _row:
+                    for (_mid, _tm, _p1, _p2, _p3, _p4) in _row["magics"]:
+                        if _mid not in (1, 3):
+                            self.magic_perm.append((_mid, _p1, _p2, _p3, _p4))
+            log.info("conv=%08x PASSIVE magics: %s", self.conv, self.magic_perm)
             self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
                                                        name="Painter", account_id=account,
                                                        team_id=1, equip_id=equip,
@@ -1123,9 +1250,16 @@ class FieldSession:
             level = body[2] if len(body) >= 3 else 0
             # 技能 CD 用 skilllevel.txt 的 nCD（每个 skill×level 各自的值；constant.txt 的
             # SkillCD/SkillSpeed/SkillTime 是旧单技能系统的残留，不用）
-            cd = SKILL_CD.get((skill_id, level)) or SKILL_CD.get((skill_id, 1)) or 15000
-            log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms -> #19 broadcast, #20 later",
-                     self.conv, skill_id, level, cd)
+            _row = SKILL_TABLE.get((skill_id, level)) or SKILL_TABLE.get((skill_id, 1))
+            cd = _row["cd"] if _row else 15000
+            # Magic：登记限时 buff；冷缩 = 被动 Magic20 + 本技能自带 Magic20
+            _cdr = self.magic_cdr() + self._apply_skill_magics(skill_id, level)
+            if MAGIC_CDR_IS_PERMILLE:
+                cd = cd * (10000 - min(_cdr, 9000)) // 10000
+            else:
+                cd = max(1000, cd - _cdr)
+            log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms (cdr=%d) -> #19 broadcast, #20 later",
+                     self.conv, skill_id, level, cd, _cdr)
             # 广播给其他人看到技能动作（F2C #19）
             self.broadcast(build_notify_use_skill(self.object_id, level, skill_id), exclude_self=True)
             # 到点给本机回 #20 复位技能键（skillID 必须正确，否则客户端 CD 清不掉 → 无法再用）
