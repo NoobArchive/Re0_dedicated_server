@@ -185,29 +185,67 @@ def build_outer_items():
         oid += 1
     return bytes(entries), len(rows)
 
-# ---------------- 服务端领地维护（权威） ----------------
+# ---------------- 对局（Match）状态（2026-10-08 收拢，为多端/多模式铺路） ----------------
+# 现阶段服务端同时只维护一场 MATCH；状态（领地/AI/掉落/水晶/真人名单）都收在这里。
 # 0xFF=空，否则 (manorIndex<<4)|color
-TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
 TEAM_HALF = 6
-AI_DEAD: set[int] = set()     # 已被击杀的占位 AI（teamIndex 1/2）
-AI_POS: dict[int, tuple[int, int]] = {}   # 占位 AI 的（静态）位置 → 死亡掉落落点
-DROPS: dict[int, tuple[int, int]] = {}    # 本局掉落物：objectID -> (cx, cy)
-DROP_ID_NEXT = [DROP_ID_BASE]             # 下一个掉落物 objectID
+# 坑位表：objectID -> team / 队内序号（1/4=A1/A2、2/5=B1/B2、3/6=C1/C2）
+SLOT_TEAM = {1: 0, 2: 1, 3: 2, 4: 0, 5: 1, 6: 2}
+SLOT_IDX = {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 1}
+REAL_SLOT_ORDER = (1, 2, 3)      # 预留给真人的坑位顺序（其余坑位 = 占位 AI）；1/2/3 = 各队首发
+AI_SLOTS = (4, 5, 6)             # 未被 REAL_SLOT_ORDER 占用、放占位 AI 的坑位
+
+
+class Match:
+    """一场对局。现阶段只维护一场（MATCH），但状态已全部收拢，便于将来多场/多模式/多真人。"""
+
+    def __init__(self):
+        self.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+        self.ai_dead: set[int] = set()
+        self.ai_pos: dict[int, tuple[int, int]] = {}
+        self.drops: dict[int, tuple[int, int]] = {}
+        self.drop_id_next = [DROP_ID_BASE]
+        self.exp_units: dict[int, tuple[int, int]] = {}
+        self.reals: dict[int, "FieldSession"] = {}   # objectID -> 真人会话
+        self.started = False
+        self.join_ms = 0
+
+
+MATCH = Match()
+# 兼容旧引用（dict/set 是同一对象；territory 在 reset 时重新绑定到模块全局）
+TERRITORY = MATCH.territory
+AI_DEAD = MATCH.ai_dead
+AI_POS = MATCH.ai_pos
+DROPS = MATCH.drops
+DROP_ID_NEXT = MATCH.drop_id_next
 
 
 def territory_reset():
     global TERRITORY
-    TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
+    TERRITORY = MATCH.territory
     AI_DEAD.clear()
     AI_POS.clear()
     DROPS.clear()
     DROP_ID_NEXT[0] = DROP_ID_BASE
+    MATCH.exp_units.clear()
+    MATCH.reals.clear()
+    MATCH.started = True
+    MATCH.join_ms = now_ms()
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
         for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
             base = y * MANOR_W
             for x in range(max(0, cx - TEAM_HALF), min(MANOR_W, cx + TEAM_HALF + 1)):
                 TERRITORY[base + x] = mark
+
+
+def ctx_name(ctx: bytes) -> str:
+    """从 SPlayerContex 取名字（+195 char[22]）。"""
+    try:
+        return ctx[195:217].split(b"\x00", 1)[0].decode("utf-8", "replace") or "Painter"
+    except Exception:  # noqa: BLE001
+        return "Painter"
 
 
 def territory_score(manor_index: int) -> int:
@@ -446,7 +484,7 @@ class FieldSession:
         self.music_kinds = set()        # 本局音乐 kind 集合（Magic 15 判定；来自 ctx musicID）
         self.exp = 0                    # 对局内累计经验
         self.level = 1                  # 对局内等级
-        self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
+        self._ctx = b""                 # 本局 SPlayerContex（跨会话广播 #2 时给其他人用）
         self.dead = False               # 本机是否处于死亡/等待重生
         self.respawn_at = 0             # 重生时刻 now_ms()
         self.dead_until = {}            # 敌方 AI 死亡→重生时刻 {oid: now_ms}
@@ -600,14 +638,15 @@ class FieldSession:
         self.send_field(build_notify_property_change(16, self.kill_score))
         log.info("conv=%08x ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
                  self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
+        enemies = [t for t in range(len(TEAM_SPAWNS)) if t != self.manor_index]
         for team, members in enumerate(TEAM_MEMBER_OIDS):
             if oid in members and all(m in self.dead_until for m in members):
-                if team in ENEMY_TEAMS and team not in self.teams_out:
+                if team in enemies and team not in self.teams_out:
                     self.teams_out.add(team)
                     color = TEAM_COLORS[team] if team < len(TEAM_COLORS) else 0
                     log.info("conv=%08x TEAM OUT team=%d color=%d", self.conv, team, color)
                     self.send_field(build_notify_team_out(color))
-                    if all(t in self.teams_out for t in ENEMY_TEAMS) and not self.finished:
+                    if all(t in self.teams_out for t in enemies) and not self.finished:
                         self._finish_match(2)       # 敌方全灭 → 完胜
 
     def _spawn_death_drops(self, oid: int):
@@ -664,17 +703,20 @@ class FieldSession:
     def respawn(self):
         """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
         self.dead = False
-        self.last_px = self._safe_spawn(0)
+        self.last_px = self._safe_spawn(self.manor_index)
         ctx = load_field_contex(self.account)
         equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
         lvl = ctx[174] if len(ctx) > 174 else 1
-        self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
-                                                   name="Painter", account_id=self.account,
-                                                   team_id=1, equip_id=equip, player_data=ctx))
-        self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
+        _me = build_notify_player_create(object_id=self.object_id, pos=self.last_px,
+                                         name=ctx_name(ctx), account_id=self.account,
+                                         team_id=self.manor_index + 1, equip_id=equip,
+                                         player_data=ctx)
+        self.send_field(_me)
+        self.broadcast(_me, exclude_self=True)      # 让别人也重建我
+        self.send_field(build_notify_player_data(object_id=self.object_id, equip_id=equip,
                                                  flag=lvl, skill_value=self.skill_id))
         self.send_field(build_notify_cooldown_done(self.skill_id))
-        log.info("conv=%08x RESPAWN at %s", self.conv, self.last_px)
+        log.info("conv=%08x RESPAWN oid=%d at %s", self.conv, self.object_id, self.last_px)
 
     def check_exp_pickup(self):
         """经验水晶拾取：(a) 玩家距 ≤PickExpRange 格，或 (b) 水晶所在格已被自己领地覆盖
@@ -683,9 +725,9 @@ class FieldSession:
             self._exp_chk_log = now_ms()
             log.info("conv=%08x exp-chk px=%s nearest=%s units=%d exp=%d", self.conv, self.last_px,
                      min((max(abs(cx - self.last_px[0]), abs(cy - self.last_px[1]))
-                          for cx, cy in self.exp_units.values()), default=-1),
-                     len(self.exp_units), self.exp)
-        if not self.exp_units:
+                          for cx, cy in MATCH.exp_units.values()), default=-1),
+                     len(MATCH.exp_units), self.exp)
+        if not MATCH.exp_units:
             return
         px, py = self.last_px
 
@@ -696,10 +738,10 @@ class FieldSession:
             v = TERRITORY[cy * MANOR_W + cx]
             return v != 0xFF and (v >> 4) == self.manor_index
 
-        for uid in [u for u, (cx, cy) in self.exp_units.items()
+        for uid in [u for u, (cx, cy) in MATCH.exp_units.items()
                     if (abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE)
                     or _mine(cx, cy)]:
-            del self.exp_units[uid]
+            del MATCH.exp_units[uid]
             log.info("conv=%08x PICK exp unit id=%d -> exp %d (+%d)", self.conv, uid, self.exp + EXP_MANOR_GAIN, EXP_MANOR_GAIN)
             self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
             self.gain_exp(EXP_MANOR_GAIN)
@@ -832,7 +874,6 @@ class FieldSession:
         self.music_kinds = set()
         self.exp = 0
         self.level = 1
-        self.exp_units = {}
         self.dead = False
         self.respawn_at = 0
         self.dead_until = {}
@@ -866,7 +907,7 @@ class FieldSession:
         # 服务端计分（复刻原版）：体积 = 领地格数。方案C 后领地由客户端精确上报（且发 #7 前会**全量排空**），
         # 故**优先用服务端 territory_score(0)**（覆盖"最后一次圈地"），客户端 @SCORE 仅兜底。
         cli_area = (getattr(self, "client_stru", None) or {}).get("area") or 0
-        my_area = scores[0] or cli_area
+        my_area = scores[self.manor_index] or cli_area
         # Magic 5/6 等：领地/节奏分的万分比加成（结算与排行榜口径一致）
         my_area += my_area * self.magic_score_bonus(1) // 10000
         _combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
@@ -880,8 +921,8 @@ class FieldSession:
                 my_name = nm
             my_head = int.from_bytes(ctx[12:14], "little", signed=True)
             my_equip = int.from_bytes(ctx[14:16], "little", signed=True)
-        labels = [TEAM_NAMES[0][0] if i == 0 else TEAM_NAMES[i][0] for i in range(len(TEAM_SPAWNS))]
-        labels[0] = my_name
+        labels = [TEAM_NAMES[i][0] for i in range(len(TEAM_SPAWNS))]
+        labels[self.manor_index] = my_name
         # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
         battle_info = []
         for _oid, _cnt in sorted(self.battle_kills.items()):
@@ -895,12 +936,12 @@ class FieldSession:
         # 每队 2 人（第二人名字与 #2 里注册的 TEAM_NAMES[team][1] 一致；分数记在第一格）
         second = [TEAM_NAMES[i][1] for i in range(len(TEAM_SPAWNS))]
         teams = [[
-            {"account_id": (self.account if i == 0 else 0),
+            {"account_id": (self.account if i == self.manor_index else 0),
              "name": labels[i] if i < len(labels) else f"AI{i}",
              "object_id": i + 1,
-             "equip_id": (my_equip if i == 0 else 1),
-             "head_icon_id": (my_head if i == 0 else 0),
-             "ladder_star": 0, "all_score": (my_all if i == 0 else scores[i])},
+             "equip_id": (my_equip if i == self.manor_index else 1),
+             "head_icon_id": (my_head if i == self.manor_index else 0),
+             "ladder_star": 0, "all_score": (my_all if i == self.manor_index else scores[i])},
             {"account_id": 0, "name": second[i] if i < len(second) else f"AI{i}b",
              "object_id": i + 4, "equip_id": 2 + i, "head_icon_id": 0,
              "ladder_star": 0, "all_score": 0},
@@ -911,7 +952,7 @@ class FieldSession:
         if self_out:
             order.remove(0)
             order.append(0)          # 己方出局 → 挪到最后，客户端才显示失败类标题
-        my_rank = order.index(0)
+        my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
         data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
                 "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
@@ -928,7 +969,7 @@ class FieldSession:
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
         log.info("conv=%08x MATCH FINISHED type=%d srvScore=%d area=%d kill=%d(%d) combo=%d maxCombo=%d all=%d coins=%d -> field_result_%d.json",
-                 self.conv, settlement_type, scores[0], my_area, self.kill_score, self.kill_count,
+                 self.conv, settlement_type, scores[self.manor_index], my_area, self.kill_score, self.kill_count,
                  self.combo_score, self.max_combo, my_all, self.pickup_coin, self.account)
 
     def send_manor_fill(self, cells):
@@ -989,8 +1030,8 @@ class FieldSession:
         """排行榜：己方用**客户端上报的真实分数**，AI 队伍用服务端领土（出局则 0）。"""
         entries = []
         for i in range(len(TEAM_SPAWNS)):
-            if i == 0:
-                area = territory_score(0) or (getattr(self, "client_stru", None) or {}).get("area") or 0
+            if i == self.manor_index:
+                area = territory_score(self.manor_index) or (getattr(self, "client_stru", None) or {}).get("area") or 0
                 # Magic 5/15/…（领地分）、6/…（节奏分）万分比加成
                 area += area * self.magic_score_bonus(1) // 10000
                 combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
@@ -1098,22 +1139,35 @@ class FieldSession:
             key_low = int.from_bytes(body[8:12], "little") if len(body) >= 12 else 0
             key_high = int.from_bytes(body[12:16], "little") if len(body) >= 16 else 0
             log.info("C2F #0 QueryJoinRoom account=%d key=%08x%08x", account, key_high, key_low)
-            # ★新一局：先把本局状态清零（连击/击杀/经验/技能CD/水晶），再做 join 下发。
-            #   否则 join 之后才重置，会把刚建好的经验地块/经验/等级又清掉。
-            territory_reset()
+            self.account = account
+            # ★匹配（现阶段）：所有客户端进同一场 MATCH；真人按 REAL_SLOT_ORDER 占坑，其余坑 = 占位 AI。
+            #   本场没有"别人在打" → 视为新一场，重置对局状态（领地/水晶/掉落/真人表）。
+            others = [s for _o, s in MATCH.reals.items() if s is not self and s.joined and not s.finished]
+            new_match = (not MATCH.started) or (not others)
+            if new_match:
+                territory_reset()
+                MATCH.exp_units.update({uid: (cx, cy) for uid, cx, cy in build_exp_units()})
             self._reset_match_state()
             grid, manor_entries = build_initial_manors()
+            if not new_match:                       # 迟到者：把**当前领地**放进 #1（否则只看到自家初始领地）
+                grid = bytes(MATCH.territory)
             item_entries, item_n = build_outer_items()
             succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
                                                       field10=MATCH_LIMIT_MS,
                                                       manor_count=len(TEAM_SPAWNS),
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
-            self.account = account
             self.send_field(succeed)
-            # 本机玩家（id=1）：出生在自己队伍(0)的出生点；优先用 World 落盘的 SPlayerContex
-            self.last_px = TEAM_SPAWNS[0]
+            # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的；不足时复用首个）
+            oid = next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0])
+            team = SLOT_TEAM[oid]
+            self.object_id = oid
+            self.manor_index = team
+            self.color = TEAM_COLORS[team]
+            self.last_px = TEAM_SPAWNS[team]
+            MATCH.reals[oid] = self
             ctx = load_field_contex(account)
+            self._ctx = ctx
             equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
             # 主动技能：ctx +18 = skillID, +174 = skillMaxLevel
             skill_id = int.from_bytes(ctx[18:20], "little", signed=True) if len(ctx) >= 20 else 0
@@ -1141,29 +1195,44 @@ class FieldSession:
                     for (_mid, _tm, _p1, _p2, _p3, _p4) in _row["magics"]:
                         if _mid not in (1, 3):
                             self.magic_perm.append((_mid, _p1, _p2, _p3, _p4))
-            log.info("conv=%08x PASSIVE magics: %s", self.conv, self.magic_perm)
             # 本局音乐类型（Magic 15）：ctx musicID(+16) → music.txt kind 集合；RE0_MUSIC_TYPE 可覆盖
             _mid = int.from_bytes(ctx[16:18], "little") if len(ctx) >= 18 else 0
             self.music_kinds = ({_MUSIC_TYPE_OVERRIDE} if _MUSIC_TYPE_OVERRIDE
                                 else set(MUSIC_KINDS.get(_mid, ())))
-            log.info("conv=%08x MUSIC id=%d kinds=%s", self.conv, _mid, sorted(self.music_kinds))
-            self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
-                                                       name="Painter", account_id=account,
-                                                       team_id=1, equip_id=equip,
+            log.info("conv=%08x JOIN oid=%d team=%d PASSIVE=%s MUSIC id=%d kinds=%s",
+                     self.conv, oid, team, self.magic_perm, _mid, sorted(self.music_kinds))
+            # ★#2 玩家列表：本机 + 已在场真人 + 其余坑位的占位 AI
+            self.send_field(build_notify_player_create(object_id=oid, pos=self.last_px,
+                                                       name=ctx_name(ctx), account_id=account,
+                                                       team_id=team + 1, equip_id=equip,
                                                        player_data=ctx))
-            # 占位队友（id=2/3，AI，account=0，分别放到队伍1/2的出生点，验证三队名牌）
-            # 各队第 1 个 AI（B1=2, C1=3）+ 各队第 2 人（A2=4, B2=5, C2=6）
-            for _oid, _team, _idx in ((2, 1, 0), (3, 2, 0), (4, 0, 1), (5, 1, 1), (6, 2, 1)):
-                _sx, _sy = TEAM_SPAWNS[_team]
-                _px = (min(MANOR_W - 1, _sx + 2 + 3 * _idx), _sy)
-                AI_POS[_oid] = _px
+            for _o, _s in list(MATCH.reals.items()):
+                if _o == oid:
+                    continue
+                _c = _s._ctx
                 self.send_field(build_notify_player_create(
-                    object_id=_oid, pos=_px,
-                    name=TEAM_NAMES[_team][_idx], account_id=0, team_id=_team + 1, equip_id=2 + _team))
+                    object_id=_o, pos=_s.last_px, name=ctx_name(_c), account_id=_s.account,
+                    team_id=_s.manor_index + 1,
+                    equip_id=int.from_bytes(_c[14:16], "little") if len(_c) >= 16 else 1,
+                    player_data=_c))
+            for _o in AI_SLOTS:
+                if _o in MATCH.reals:
+                    continue
+                _t, _ix = SLOT_TEAM[_o], SLOT_IDX[_o]
+                _sx, _sy = TEAM_SPAWNS[_t]
+                _px = (min(MANOR_W - 1, _sx + 2 + 3 * _ix), _sy)
+                AI_POS[_o] = _px
+                self.send_field(build_notify_player_create(
+                    object_id=_o, pos=_px,
+                    name=TEAM_NAMES[_t][_ix], account_id=0, team_id=_t + 1, equip_id=2 + _t))
+            # ★把自己广播给已在场的人
+            self.broadcast(build_notify_player_create(
+                object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
+                team_id=team + 1, equip_id=equip, player_data=ctx), exclude_self=True)
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
-            self.send_field(build_notify_player_data(object_id=1, equip_id=equip,
+            self.send_field(build_notify_player_data(object_id=oid, equip_id=equip,
                                                      flag=skill_lvl, skill_value=skill_id))
             # 设对局内经验/等级（eSPT32_Exp=6 / Level=7）。必须在 #11(SetDirector) 之后，
             # 否则 CPlayerClientLua:OnSetActiveSkill 因 self~=director 被忽略 → 技能等级显示为空。
@@ -1173,27 +1242,23 @@ class FieldSession:
             self.send_field(build_notify_property_change(7, 1))
             # ★#20 放最后：清掉升级路径可能重置的技能 CD，并启用技能键（默认 disabled）
             self.send_field(build_notify_cooldown_done(skill_id))
-            # 经验地块（#25）：服务端指定 unit id，拾取由服务端判 #26
-            self.exp_units = {uid: (cx, cy) for (uid, cx, cy) in build_exp_units()}
+            # 经验地块（#25）：服务端指定 unit id，拾取由服务端判 #26（全 Match 共享）
             self.exp = 0
             self.level = 1
             self.send_field(build_notify_exp_manor_create(
-                [(uid, cx, cy) for uid, (cx, cy) in self.exp_units.items()]))
-            log.info("-> F2C #25 NotifyExpManorCreate x%d", len(self.exp_units))
+                [(uid, cx, cy) for uid, (cx, cy) in MATCH.exp_units.items()]))
+            log.info("-> F2C #25 NotifyExpManorCreate x%d", len(MATCH.exp_units))
             # （2026-10-08 移除 join 时的测试掉落：ids 语义纠正为**对象ID**，
             #   旧 ids [0,0,15,15,15] 系误用；掉落物现由击杀产生 → on_enemy_killed → _spawn_death_drops）
             # 说明：#22 NotifyObservedPlayer 是“观战”消息，会打开观战 UI，这里不发。
             if SEND_OBSERVED:
                 self.send_field(build_notify_observed_player(account))
-            self.object_id = 1
-            self.manor_index = 0
-            self.color = TEAM_COLORS[0]
             self.finished = False          # 重进需重置（同一 conv 的会话会复用）
             self.join_ms = now_ms()
             self.joined = True
             self.broadcast_score()
-            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 local+teammate + #11 PlayerData(equip=%d)",
-                     len(succeed), equip)
+            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
+                     len(succeed), equip, sorted(MATCH.reals))
         elif msg_id == C2F_NATIVE_MOVE_TO:
             if len(body) >= 8:
                 px = int.from_bytes(body[0:2], "little")   # posX (logic)
@@ -1259,7 +1324,7 @@ class FieldSession:
                         continue
                     i2 = my * MANOR_W + mx
                     if op == 1:
-                        TERRITORY[i2] = LOCAL_MARK
+                        TERRITORY[i2] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
                         applied += 1
                     elif op == 2:
                         TERRITORY[i2] = 0xFF
@@ -1271,7 +1336,7 @@ class FieldSession:
                               for k in range(min(cnt, 6)) if 1 + k * 3 + 3 <= len(body)]
                     log.info("conv=%08x C2F #12 manor report #%d cells=%d (total=%d srvArea=%d sample=%s px=%s)",
                              self.conv, self.manor_report_batches, applied,
-                             self.manor_report_cells, territory_score(0), sample, self.last_px)
+                             self.manor_report_cells, territory_score(self.manor_index), sample, self.last_px)
         elif msg_id == C2F_RHYTHM:
             val = body[0] if body else 0
             self.rhythm = val
