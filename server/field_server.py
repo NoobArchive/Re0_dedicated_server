@@ -900,10 +900,11 @@ class FieldSession:
             if TERRITORY_OWNER[i] not in _mates:     # 队员已持有 → 保留（首次上报者）；否则归施法者
                 TERRITORY_OWNER[i] = self.object_id
             TERRITORY[i] = _mark
-        self.outbox.extend(build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
-                           for (cx, cy, side) in FieldSession._squares_for(cells))
-        log.info("conv=%08x SOLIDIFY(Magic9) +%d cells -> #17 回发施法者(仅本机) x%d",
-                 self.conv, n, len(self.outbox))
+        # ⚠️ 不再用 `#17` 给施法者补视觉：`#17` 的 +13 是 valuation（InitRhythmID=0）而非颜色，
+        #    我们此前按"颜色"填 → 施法者本机出现"幽灵长条/假领地"（2026-10-08 用户实测）。
+        #    视觉由**客户端补丁**（让本机也执行固化）根治，见 TODO。
+        log.info("conv=%08x SOLIDIFY(Magic9) +%d cells (owner=施法者; 视觉待客户端补丁)",
+                 self.conv, n)
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
@@ -1651,8 +1652,11 @@ class FieldSession:
                 cd = max(1000, cd - _cdr)
             log.info("conv=%08x C2F #10 UseSkill skill=%d level=%d CD=%dms (cdr=%d) -> #19 broadcast, #20 later",
                      self.conv, skill_id, level, cd, _cdr)
-            # 广播给其他人看到技能动作（F2C #19）
-            self.broadcast(build_notify_use_skill(self.object_id, level, skill_id), exclude_self=True)
+            # ★F2C #19：**回发本机**（施法者本地也执行技能——离线那套逻辑：固化的领地视觉/判死、
+            #   隐身/加速等本地表现；客户端按键只发 C2F #10，不本地执行）+ 广播给其他人看技能动作。
+            _sk_msg = build_notify_use_skill(self.object_id, level, skill_id)
+            self.send_field(_sk_msg)
+            self.broadcast(_sk_msg, exclude_self=True)
             # 到点给本机回 #20 复位技能键（skillID 必须正确，否则客户端 CD 清不掉 → 无法再用）
             self.skill_cd[skill_id] = now_ms() + cd
         elif msg_id == C2F_SEND_SCRIPTED_CMD:
