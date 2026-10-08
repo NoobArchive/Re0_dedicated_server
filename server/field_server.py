@@ -395,6 +395,13 @@ def check_concrete_kills():
         if not _act or now >= _act[0]:
             continue
         kx, ky = k.last_px
+        _alt = getattr(k, "last_report_cell", None) or (kx, ky)
+
+        def _dist(px, py):
+            """与盾主的格距：取 `last_px`（C2F #2 目标格）与 `last_report_cell`（C2F #12 最近上报格）**较小值**。"""
+            return min(max(abs(px - kx), abs(py - ky)),
+                       max(abs(px - _alt[0]), abs(py - _alt[1])))
+
         # 诊断（~1s/持盾者）：持盾时最近的敌队目标距离（判断"盾没生效"是距离问题还是别的问题）
         if now - getattr(k, "_concrete_log_ms", 0) > 1000:
             k._concrete_log_ms = now
@@ -402,7 +409,7 @@ def check_concrete_kills():
             for _o2, _v2 in list(MATCH.reals.items()):
                 if _v2 is k or not _v2.joined or _v2.dead or _v2.manor_index == k.manor_index:
                     continue
-                _dd = max(abs(_v2.last_px[0] - kx), abs(_v2.last_px[1] - ky))
+                _dd = _dist(_v2.last_px[0], _v2.last_px[1])
                 _best = _dd if _best is None else min(_best, _dd)
             for _ao, (_ax, _ay) in AI_POS.items():
                 if _ao in MATCH.reals or _ao not in SLOT_TEAM or _ao in MATCH.ai_dead_until:
@@ -410,19 +417,19 @@ def check_concrete_kills():
                 _t2 = SLOT_TEAM[_ao]
                 if _t2 == k.manor_index or _t2 in MATCH.teams_out:
                     continue
-                _dd = max(abs(_ax - kx), abs(_ay - ky))
+                _dd = _dist(_ax, _ay)
                 _best = _dd if _best is None else min(_best, _dd)
-            log.info("conv=%08x CONCRETE active px=%s nearest-enemy=%s range=%d",
-                     k.conv, k.last_px, _best, CONCRETE_KILL_RANGE)
+            log.info("conv=%08x CONCRETE active oid=%d px=%s report=%s nearest-enemy=%s range=%d",
+                     k.conv, k.object_id, k.last_px, _alt, _best, CONCRETE_KILL_RANGE)
         for _v_oid, v in list(MATCH.reals.items()):
             if v is k or not v.joined or v.finished or v.dead:
                 continue
             if v.manor_index == k.manor_index:    # 队友不杀
                 continue
             vx, vy = v.last_px
-            if max(abs(vx - kx), abs(vy - ky)) <= CONCRETE_KILL_RANGE:
+            if _dist(vx, vy) <= CONCRETE_KILL_RANGE:
                 k._pvp_kill(v)                    # 本 tick 多目标都杀（下 tick 再判其它）
-        # 对 AI（占位）：位置取 AI_POS（AI 不移动）；未死（不在 ai_dead_until）且非同队/未出局
+        # 对 AI（占位）：位置取 AI_POS；未死（不在 ai_dead_until）且非同队/未出局
         for _a_oid, (_ax, _ay) in list(AI_POS.items()):
             if _a_oid in MATCH.reals or _a_oid not in SLOT_TEAM:
                 continue
@@ -431,7 +438,7 @@ def check_concrete_kills():
             _at = SLOT_TEAM[_a_oid]
             if _at == k.manor_index or _at in MATCH.teams_out:
                 continue
-            if max(abs(_ax - kx), abs(_ay - ky)) <= CONCRETE_KILL_RANGE:
+            if _dist(_ax, _ay) <= CONCRETE_KILL_RANGE:
                 k.on_enemy_killed(_a_oid, k.object_id)   # 复用 AI 击杀流程（去重/记分/掉落）
 
 
@@ -648,6 +655,7 @@ class FieldSession:
         self.object_id = 1
         self.account = 0
         self.last_px = (80, 80)
+        self.last_report_cell = None    # ★最近一次 `C2F #12` 领地上报的格（≈玩家当前格，作 last_px 的交叉校验）
         self.manor_index = 0
         self.manor_id = 1          # grid 索引 0 ↔ AnswerJoinRoom 第 0 个 entry 的 manorID=1
         self.color = TEAM_COLORS[0]
@@ -1538,6 +1546,9 @@ class FieldSession:
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
                      len(succeed), equip, sorted(MATCH.reals))
         elif msg_id == C2F_NATIVE_MOVE_TO:
+            if getattr(self, "_move_log", 0) < 5:      # ★采样原始载荷（解码 last_px 的依据，5 条）
+                self._move_log = getattr(self, "_move_log", 0) + 1
+                log.info("conv=%08x C2F #2 move raw=%s", self.conv, payload[:20].hex())
             if len(body) >= 8:
                 px = int.from_bytes(body[0:2], "little")   # posX (logic)
                 py = int.from_bytes(body[2:4], "little")   # posY
@@ -1611,6 +1622,7 @@ class FieldSession:
                         continue
                     i2 = my * MANOR_W + mx
                     if op == 1:
+                        self.last_report_cell = (mx, my)      # ★交叉校验位置（≈当前格）
                         # ★同队重复上报：两名队友共用一面领地旗（manorID 相同），**双方客户端都会报同一批格**
                         #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已**被本队成员持有**（owner）→
                         #   保持首次上报者（=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
