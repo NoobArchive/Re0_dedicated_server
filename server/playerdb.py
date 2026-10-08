@@ -183,11 +183,22 @@ def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1) -> byt
             skill_lvl = max(1, int.from_bytes(buf[eoff + 2:eoff + 4], "little"))
             break
 
-    # 被动技能：CPassiveSkill(13)
-    passive = 0
+    # 被动技能：CPassiveSkill(13) 最多 5 槽；等级从 CDBSkillData(14) 按 id 查
+    # （2026-10-08 修：原来只搬第 1 槽且等级写死 1 → 场上只生效一个被动）
+    passives = []
     pcnt = int.from_bytes(buf[8509 + 24:8509 + 28], "little")
-    if pcnt:
-        passive = int.from_bytes(buf[8509 + 28:8509 + 32], "little") & 0xFFFF
+    for _i in range(min(pcnt, 5)):
+        _pid = int.from_bytes(buf[8509 + 28 + _i * 4:8509 + 32 + _i * 4], "little") & 0xFFFF
+        if not _pid:
+            continue
+        _plv = 1
+        for _j in range(cnt):
+            _eoff = 8557 + 28 + _j * 5
+            if int.from_bytes(buf[_eoff:_eoff + 2], "little") == _pid:
+                _plv = max(1, int.from_bytes(buf[_eoff + 2:_eoff + 4], "little"))
+                break
+        passives.append((_pid, _plv))
+    passive = passives[0][0] if passives else 0
 
     # 战斗表情：CBattleFaceData(10)，{u8 id, u8 used}
     faces = []
@@ -200,7 +211,7 @@ def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1) -> byt
     return build_player_contex(account_id=account_id, name=name, team_id=team_id,
                                head_id=head, equip_id=equip, active_skill=skill,
                                active_level=skill_lvl, passive_skill=passive,
-                               passive_level=1, faces=faces)
+                               passive_level=1, faces=faces, passives=passives)
 
 
 if __name__ == "__main__":

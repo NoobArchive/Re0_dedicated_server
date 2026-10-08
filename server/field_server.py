@@ -353,8 +353,9 @@ def _load_skill_table():
 SKILL_TABLE = _load_skill_table()
 SKILL_CD = {k: v["cd"] for k, v in SKILL_TABLE.items()}   # 兼容旧引用
 
-# 本局音乐类型（Magic 15 判定：1 电音 / 2 摇滚 / 3 古典）。当前未知 → 0（不触发）。
-MUSIC_TYPE = 0
+# 本局音乐类型（Magic 15 判定：1 电音 / 2 摇滚 / 3 古典）。真实来源待接（客户端选曲不上报、ctx musicID=0）；
+# 临时用环境变量 RE0_MUSIC_TYPE 覆盖以便测试。
+MUSIC_TYPE = int(os.environ.get("RE0_MUSIC_TYPE") or 0)
 # Magic 20 参数语义：True=万分比（p1/10000 缩减），False=毫秒（直接减）。待实机校准。
 MAGIC_CDR_IS_PERMILLE = True
 # F2C

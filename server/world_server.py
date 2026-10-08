@@ -448,20 +448,28 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 await writer.drain()
                 log.info("-> AlterUseSkill id=%d (+#1)", sid)
             elif msg_id == C2W_ALTER_PASSIVE_SKILL and save is not None:
+                # [71][i16 skillID]：再点已选中的被动 = 取消（toggle）；最多 5 个（2026-10-08 修：
+                # 原来只有"加入"分支 → UI 选中后无法取消）
                 sid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
                 b_off = 8509   # CPassiveSkill block13
                 cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
                 slots = [int.from_bytes(save[b_off + 28 + i * 4:b_off + 32 + i * 4], "little")
                          for i in range(min(cnt, 5))]
-                if sid not in slots and len(slots) < 5:
+                if sid and sid in slots:
+                    slots.remove(sid)
+                elif sid and len(slots) < 5:
                     slots.append(sid)
-                    save[b_off + 24:b_off + 28] = len(slots).to_bytes(4, "little")
-                    for i, v in enumerate(slots):
-                        save[b_off + 28 + i * 4:b_off + 32 + i * 4] = v.to_bytes(4, "little")
-                    block = len(slots).to_bytes(4, "little") + b"".join(v.to_bytes(4, "little") for v in slots)
-                    writer.write(build_notify_property_changed(13, [(24, block)]))
+                save[b_off + 24:b_off + 28] = len(slots).to_bytes(4, "little")
+                for i in range(5):
+                    v = slots[i] if i < len(slots) else 0
+                    save[b_off + 28 + i * 4:b_off + 32 + i * 4] = v.to_bytes(4, "little")
+                block = len(slots).to_bytes(4, "little") + b"".join(
+                    (slots[i] if i < len(slots) else 0).to_bytes(4, "little") for i in range(5))
+                writer.write(build_notify_property_changed(13, [(24, block)]))
+                write_field_contex(account_id, save)      # 同步刷新场上 ctx（否则要重登才生效）
                 await writer.drain()
-                log.info("-> AlterPassiveSkill id=%d (+#1)", sid)
+                log.info("-> AlterPassiveSkill id=%d -> slots=%s payload=%s",
+                         sid, slots, body.hex())
             elif msg_id == C2W_QUERY_FOLLOWEES_RANK:
                 entry = {"account_id": account_id, "name": save_nickname(save),
                          "head_icon": save_headicon(save)}

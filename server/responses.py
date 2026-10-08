@@ -574,7 +574,7 @@ def build_player_contex(account_id: int = 0, name: str = "Painter", team_id: int
                         head_id: int = 1, equip_id: int = 1, music_id: int = 0,
                         active_skill: int = 0, passive_skill: int = 0,
                         active_level: int = 1, passive_level: int = 1,
-                        star_num: int = 0, faces=None) -> bytes:
+                        star_num: int = 0, faces=None, passives=None) -> bytes:
     """构造 SPlayerContex（217 字节）。字段布局同客户端 `CGameScene:CreatePlayerContex`。"""
     ctx = bytearray(SPC_SIZE)
     ctx[SPC_ACCOUNT_ID:SPC_ACCOUNT_ID + 8] = (account_id & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little")
@@ -590,6 +590,12 @@ def build_player_contex(account_id: int = 0, name: str = "Painter", team_id: int
     ctx[SPC_ACTIVE_LEVEL] = active_level & 0xFF
     ctx[SPC_PASSIVE_SKILL:SPC_PASSIVE_SKILL + 2] = (passive_skill & 0xFFFF).to_bytes(2, "little")
     ctx[SPC_PASSIVE_LEVEL] = passive_level & 0xFF
+    # ★5 个被动槽（passives=[(id, level), ...]）——覆盖上面的单槽写法（2026-10-08 修）
+    for _i, (_pid, _plv) in enumerate(passives or []):
+        if _i >= 5:
+            break
+        ctx[SPC_PASSIVE_SKILL + 2 * _i:SPC_PASSIVE_SKILL + 2 + 2 * _i] = (_pid & 0xFFFF).to_bytes(2, "little")
+        ctx[SPC_PASSIVE_LEVEL + _i] = _plv & 0xFF
     ctx[SPC_EQUIP_PASSIVE_TOP] = 1
     nb = name.encode("utf-8")[:21]
     ctx[SPC_NAME:SPC_NAME + len(nb)] = nb
