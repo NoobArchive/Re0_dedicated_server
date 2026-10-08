@@ -268,7 +268,7 @@ def broadcast_score():
         entries.append((i + 1, sc))
     for s in list(SESSIONS.values()):
         if s.joined:
-            s.send_field(build_notify_sys_score(entries, director_id=s.object_id))
+            s.send_field(build_notify_sys_score(entries, director_id=s.manor_index + 1))
 
 
 def territory_score(manor_index: int) -> int:
