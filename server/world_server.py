@@ -118,6 +118,11 @@ def save_skill_max_level(save: bytearray | None) -> int:
     return 1
 
 
+# constant.txt PassvieSkillNum=3：实际生效的被动数上限。
+# （客户端 `Max_Passive_Skill_Num=5` 只是数据/协议槽位数；技能界面/游戏内逻辑都用
+#   `for i = 1, GetPassvieSkillNum()` 只遍历前 3 槽 → 后 2 槽为预留。）
+MAX_PASSIVE_SKILL = 3
+
 # 账号 → 当前选曲（C2W_SetMusic #10；即客户端 user.ini 的 MusicID）
 ACCOUNT_MUSIC: dict[int, int] = {}
 
@@ -469,10 +474,10 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 b_off = 8509   # CPassiveSkill block13
                 cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
                 slots = [int.from_bytes(save[b_off + 28 + i * 4:b_off + 32 + i * 4], "little")
-                         for i in range(min(cnt, 5))]
+                         for i in range(min(cnt, 5))][:MAX_PASSIVE_SKILL]
                 if sid and sid in slots:
                     slots.remove(sid)
-                elif sid and len(slots) < 5:
+                elif sid and len(slots) < MAX_PASSIVE_SKILL:
                     slots.append(sid)
                 save[b_off + 24:b_off + 28] = len(slots).to_bytes(4, "little")
                 for i in range(5):

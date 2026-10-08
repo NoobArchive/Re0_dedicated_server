@@ -392,6 +392,8 @@ def _load_music_kinds():
 
 
 MUSIC_KINDS = _load_music_kinds()
+# constant.txt PassvieSkillNum=3：实际生效的被动数（客户端数据槽位 5，前 3 个有效）
+MAX_PASSIVE_SKILL = 3
 # Magic 20 参数语义：True=万分比（p1/10000 缩减），False=毫秒（直接减）。待实机校准。
 MAGIC_CDR_IS_PERMILLE = True
 # F2C
@@ -1118,7 +1120,7 @@ class FieldSession:
             skill_lvl = ctx[174] if len(ctx) > 174 else 1
             # 被动技能（ctx +175 i16[5] ID / +185 u8[5] 等级）→ 常驻 Magic（服务端侧生效）
             self.magic_perm = []
-            for _k in range(5):
+            for _k in range(min(5, MAX_PASSIVE_SKILL)):   # 仅前 3 槽有效（见 world_server 注释）
                 if len(ctx) < 187:
                     break
                 _pid = int.from_bytes(ctx[175 + 2 * _k:177 + 2 * _k], "little", signed=True)
