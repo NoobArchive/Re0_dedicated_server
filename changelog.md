@@ -8,6 +8,18 @@
 
 ---
 
+## 2026-10-08 — 账号/UID 方案（解锁多客户端）〔`8cf0ca4`〕
+
+- **根因**：World 登录时 `account_id = DEFAULT_ACCOUNT_ID`（常量 `1000000001`）→ 所有 SDK 账号共用同一 UID：
+  ctx 都写 `1000000001.ctx`，`ACCOUNT_WRITERS` / `field_result_*.json` / ladder 全撞车 → **第二个客户端进不了 Field**。
+- **修**：新增 `account_uid(account)` —— **数字账号直接取其数值**（与存档文件名一致，即原版方案）、非数字顺序分配并
+  持久化 `saves/account_uids.json`；`amain` 里 `_load_account_uids()`；登录分支改 `account_id = account_uid(account)`。
+  删除过期 `1000000001.ctx`。
+- [ ] 待测：主客户端 + `com.shandagames.bop.bilibili` 同时登录 → World 日志出现不同 `-> uid=...`，Field 两路会话各自 ctx。
+  **若仍进不了同一场**：下一步做 Field **多真人**（按 World 匹配/ObjectID 分配玩家，而非固定 5 个占位 AI）。
+
+---
+
 ## 2026-10-08 — 音乐链路（真实来源：SetMusic #10 → ctx → kind 判定）〔`3679c93`〕
 
 - **回答"登录 World 时服务端能否知道你用的音乐"：能。** 客户端在登录/换曲时发 `C2W_SetMusic(#10, i16 nMusicID)`
