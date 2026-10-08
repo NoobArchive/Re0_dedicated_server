@@ -764,9 +764,10 @@ def build_notify_create_golds(objects) -> bytes:
     """
     CF2C_NotifyCreateGolds（Field 原生 #8）：服务端创建掉落物。
     结构（逆自 handler 0x38860c）：`u8 msgID=8, i16 x, i16 y, u8 count,
-    count×u16 itemID, count×(i16 x, i16 y)`。
+    count×u16 objID, count×(i16 x, i16 y)`。
     handler 调 `CGameScene::DropOut(pos, count, ids, positions)` → 每个 id 调 `CreateItem`。
-    objects: [(item_id, x, y), ...]；item_id 取 CModelConfig/mapitem 行（0=obj_001 金币）。
+    objects: [(obj_id, x, y), ...]；obj_id = **对象ID**（服务端指定；客户端按它注册 → #9 拾取寻址用）。
+    模型不由本包决定：客户端 DropOut 按 `GetRoomType()` 选 `SItemContext[0]` = 15（团队房，经验盒外观）/ 0（通房）。
     """
     n = len(objects)
     b = bytearray([8])

@@ -17,6 +17,7 @@ KCP 段由 server/kcp.py 处理。
 from __future__ import annotations
 import argparse
 import logging
+import random
 import struct
 import time
 from pathlib import Path
@@ -76,6 +77,17 @@ TEAM_NAMES = (("A1", "A2"), ("B1", "B2"), ("C1", "C2"))
 # team -> 成员 objectID（我们的 1 是真人，A2=4；B1=2,B2=5；C1=3,C2=6）
 TEAM_MEMBER_OIDS = ((1, 4), (2, 5), (3, 6))
 ENEMY_TEAMS = (1, 2)
+
+# ---- 死亡掉落（逆向对照 libShellClient，2026-10-08）----
+# CPlayer::KilledByPlayer → CGameScene::DropOut(pos, level, extra)：
+# count = clamp(rand(dropitemmin[level], dropitemmax[level]) + extra, ≤30)。
+# #8 载荷里的 ids 数组 = **对象ID**（服务端指定；客户端 GetCharacterByID 按它查找 → #9 用它拾取）。
+# 模型由客户端按房型自选（团队房 GetRoomType()!=0 → SItemContext[0]=15 经验盒；通房 → 0）——原版怪癖。
+DROP_RANGE = ((2, 4), (3, 5), (4, 6), (5, 7), (6, 8), (7, 9), (8, 10), (9, 11), (10, 12), (11, 13))  # explevel.txt dropitemmin/max
+DROP_MAX = 30                     # 原版封顶（v11>=30 → 30）
+DROP_ID_BASE = 2000               # 掉落物 objectID 基（避开玩家 1..6、外围道具 100..、经验水晶 1000..1059）
+DROP_PICK_RANGE = 4               # constant.txt PickRange=4（道具拾取范围，格）
+DROP_CAP = 120                    # 场上掉落物数量上限（保护）
 
 
 def exp_to_level(exp: int) -> int:
@@ -177,12 +189,18 @@ def build_outer_items():
 TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
 TEAM_HALF = 6
 AI_DEAD: set[int] = set()     # 已被击杀的占位 AI（teamIndex 1/2）
+AI_POS: dict[int, tuple[int, int]] = {}   # 占位 AI 的（静态）位置 → 死亡掉落落点
+DROPS: dict[int, tuple[int, int]] = {}    # 本局掉落物：objectID -> (cx, cy)
+DROP_ID_NEXT = [DROP_ID_BASE]             # 下一个掉落物 objectID
 
 
 def territory_reset():
     global TERRITORY
     TERRITORY = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     AI_DEAD.clear()
+    AI_POS.clear()
+    DROPS.clear()
+    DROP_ID_NEXT[0] = DROP_ID_BASE
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
         for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
@@ -358,6 +376,7 @@ class FieldSession:
         self.combo_score = 0            # 连击分
         self.kill_count = 0             # 击杀数
         self.kill_score = 0             # 击杀分
+        self.pickup_coin = 0            # 拾取道具数（#9 PickUpCoin 累计）
         self.battle_kills = {}          # 本局击杀明细 {被击杀AI的objectID: 次数}
         self.skill_cd = {}              # 技能冷却：{skillID: 到期 now_ms}
         self.skill_id = 0               # 本机主动技能 ID（join 时从 ctx 取）
@@ -510,6 +529,7 @@ class FieldSession:
             return                                  # 同一次死亡重复上报
         self.dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
+        self._spawn_death_drops(oid)                # 死亡掉落（#8；按死者等级）
         self.send_field(build_notify_property_change(1, self.kill_count))
         self.send_field(build_notify_property_change(16, self.kill_score))
         log.info("conv=%08x ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
@@ -524,6 +544,42 @@ class FieldSession:
                     if all(t in self.teams_out for t in ENEMY_TEAMS) and not self.finished:
                         self._finish_match(2)       # 敌方全灭 → 完胜
 
+    def _spawn_death_drops(self, oid: int):
+        """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
+
+        逆向对照（libShellClient）：CPlayer::KilledByPlayer → CGameScene::DropOut(pos, level, extra)，
+        count = clamp(rand(dropitemmin[level], dropitemmax[level]) + extra, ≤30)。
+        #8 的 ids 数组 = **对象ID**（服务端指定）；模型由客户端按房型自选（团队房=15 经验盒）。
+        """
+        if len(DROPS) >= DROP_CAP:
+            log.info("conv=%08x DROP skipped: cap %d reached", self.conv, DROP_CAP)
+            return
+        base = AI_POS.get(oid, TEAM_SPAWNS[0])
+        lo, hi = DROP_RANGE[0]      # 占位 AI 无等级 → 按 1 级（2..4 个）
+        n = min(random.randint(lo, hi), DROP_MAX)
+        cells = []
+        for _ in range(n):
+            for _try in range(24):
+                cx = base[0] + random.randint(-2, 2)
+                cy = base[1] + random.randint(-2, 2)
+                if (0 <= cx < MANOR_W and 0 <= cy < MANOR_H
+                        and (cx, cy) != base and (cx, cy) not in cells):
+                    cells.append((cx, cy))
+                    break
+        if not cells:
+            return
+        items = []
+        for (cx, cy) in cells:
+            iid = DROP_ID_NEXT[0]
+            DROP_ID_NEXT[0] += 1
+            DROPS[iid] = (cx, cy)
+            items.append((iid, cx * 16 + 8, cy * 16 + 8))
+        msg = build_notify_create_golds(items)
+        self.send_field(msg)
+        self.broadcast(msg)         # 多客户端：其他人也要看到掉落
+        log.info("conv=%08x DROP x%d @%s oid=%d ids=%s", self.conv, len(items), base, oid,
+                 [i for i, _, _ in items])
+
     def _respawn_ai(self, oid: int):
         for team, members in enumerate(TEAM_MEMBER_OIDS):
             if oid in members:
@@ -531,6 +587,7 @@ class FieldSession:
                     return
                 idx = list(members).index(oid)
                 sx, sy = self._safe_spawn(team)
+                AI_POS[oid] = (sx, sy)
                 self.send_field(build_notify_player_create(
                     object_id=oid, pos=(sx, sy),
                     name=TEAM_NAMES[team][idx], account_id=0, team_id=team + 1, equip_id=2 + team))
@@ -580,6 +637,37 @@ class FieldSession:
             self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
             self.gain_exp(EXP_MANOR_GAIN)
 
+    def check_drop_pickup(self):
+        """掉落物拾取（服务端判定，5Hz；2026-10-08）：
+
+        - 距本机 ≤ PickRange=4 格 → 拾取（客户端补丁已本地吸附，服务端补计数/除物）
+        - 掉落格已被**自己领地覆盖** → "圈地拾取"（击杀方领地覆盖拾取）
+        判定后发 F2C #9：客户端 → AddFlyEffect + OnCollideDropOut → PickUpCoin(+1) + 除物。
+        （拾取计数只有 #9 链路会给：本地 OnCircle 只 SetItemState(3)，不涨 PickUpCoin。）
+        """
+        if not DROPS:
+            return
+        px, py = self.last_px
+        take = []
+        for iid, (cx, cy) in DROPS.items():
+            near = abs(cx - px) <= DROP_PICK_RANGE and abs(cy - py) <= DROP_PICK_RANGE
+            if not near and 0 <= cx < MANOR_W and 0 <= cy < MANOR_H:
+                v = TERRITORY[cy * MANOR_W + cx]
+                near = v != 0xFF and (v >> 4) == self.manor_index
+            if near:
+                take.append(iid)
+        for iid in take:
+            cx, cy = DROPS.pop(iid)
+            self.pickup_coin += 1
+            msg = build_notify_collide_drop_out(self.object_id, iid)
+            self.send_field(msg)
+            self.broadcast(msg)
+            # 权威兜底：直接下发 prop0=PickUpCoin 总数。
+            # （本地吸附会先把物件 SetState(3) 销毁，晚到的 #9 找不到物件 → 客户端不计数；
+            #   #23 由 handler 对 director 直接 SetSimple32Property，保证 HUD/计数一致）
+            self.send_field(build_notify_property_change(0, self.pickup_coin))
+            log.info("conv=%08x PICK drop id=%d @(%d,%d) coins=%d", self.conv, iid, cx, cy, self.pickup_coin)
+
     def gain_exp(self, amount: int):
         self.exp += amount
         self.send_field(build_notify_property_change(6, self.exp))   # eSPT32_Exp=6
@@ -597,6 +685,7 @@ class FieldSession:
         self.combo_score = 0
         self.kill_count = 0
         self.kill_score = 0
+        self.pickup_coin = 0
         self.battle_kills = {}
         self.rhythm_counts = [0, 0, 0, 0]
         self.rhythm = 0
@@ -689,15 +778,16 @@ class FieldSession:
                 "comboScore": self.combo_score,
                 "killScore": self.kill_score,
                 "killCount": self.kill_count,
+                "pickupCoin": self.pickup_coin,
                 "rhythm": {"maxCombo": self.max_combo, "totle": sum(self.rhythm_counts),
                            "evaluate": 0, "ary": list(self.rhythm_counts)},
                 "battleInfo": battle_info,
                 "teams": teams}
         (SAVE_DIR / f"field_result_{self.account}.json").write_text(
             json.dumps(data), "utf-8")
-        log.info("conv=%08x MATCH FINISHED type=%d srvScore=%d area=%d kill=%d(%d) combo=%d maxCombo=%d all=%d -> field_result_%d.json",
+        log.info("conv=%08x MATCH FINISHED type=%d srvScore=%d area=%d kill=%d(%d) combo=%d maxCombo=%d all=%d coins=%d -> field_result_%d.json",
                  self.conv, settlement_type, scores[0], my_area, self.kill_score, self.kill_count,
-                 self.combo_score, self.max_combo, my_all, self.account)
+                 self.combo_score, self.max_combo, my_all, self.pickup_coin, self.account)
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
@@ -891,8 +981,10 @@ class FieldSession:
             # 各队第 1 个 AI（B1=2, C1=3）+ 各队第 2 人（A2=4, B2=5, C2=6）
             for _oid, _team, _idx in ((2, 1, 0), (3, 2, 0), (4, 0, 1), (5, 1, 1), (6, 2, 1)):
                 _sx, _sy = TEAM_SPAWNS[_team]
+                _px = (min(MANOR_W - 1, _sx + 2 + 3 * _idx), _sy)
+                AI_POS[_oid] = _px
                 self.send_field(build_notify_player_create(
-                    object_id=_oid, pos=(min(MANOR_W - 1, _sx + 2 + 3 * _idx), _sy),
+                    object_id=_oid, pos=_px,
                     name=TEAM_NAMES[_team][_idx], account_id=0, team_id=_team + 1, equip_id=2 + _team))
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
@@ -914,13 +1006,8 @@ class FieldSession:
             self.send_field(build_notify_exp_manor_create(
                 [(uid, cx, cy) for uid, (cx, cy) in self.exp_units.items()]))
             log.info("-> F2C #25 NotifyExpManorCreate x%d", len(self.exp_units))
-            # 测试服务端掉落物（#8 CreateGolds）：金币(item0) + 经验盒(item15，拾取涨经验)
-            bx = TEAM_SPAWNS[0][0] * 16 + 8
-            by = TEAM_SPAWNS[0][1] * 16 + 8
-            self.send_field(build_notify_create_golds(
-                [(0, bx + 8, by + 8), (0, bx + 24, by + 8),
-                 (15, bx + 8, by + 24), (15, bx + 24, by + 24), (15, bx + 40, by + 8)]))
-            log.info("-> F2C #8 NotifyCreateGolds x3 @ (%d,%d)", bx, by)
+            # （2026-10-08 移除 join 时的测试掉落：ids 语义纠正为**对象ID**，
+            #   旧 ids [0,0,15,15,15] 系误用；掉落物现由击杀产生 → on_enemy_killed → _spawn_death_drops）
             # 说明：#22 NotifyObservedPlayer 是“观战”消息，会打开观战 UI，这里不发。
             if SEND_OBSERVED:
                 self.send_field(build_notify_observed_player(account))
@@ -1153,6 +1240,7 @@ def main():
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
                     s.check_exp_pickup()
+                    s.check_drop_pickup()
         # KCP 状态巡检（诊断"服务端→客户端卡住"）：snd_una==snd_nxt=全部已 ACK；sndbuf/sndq=滞留；
         # rmtwnd=客户端窗口（0=客户端队列满不消费）；rcvq=服务端待消费。
         if now - last_kcpstate >= 2000:
