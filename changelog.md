@@ -54,6 +54,24 @@
 
 ---
 
+## 2026-10-08 — ★Magic9 固化根因修复：`#19 UseSkill` **回发本机**〔`80ceddd`〕
+
+- **逆向定位**（`CMagicPropertyPool` 注册表 `C2` @0x33d706，修正旧认知）：
+  - **magic 9 = `CMPConcrete`** → `OnAdd` 调玩家虚表 +172 = **`CPlayer::ConcreteLine`** → **`CManorLine::Concrete`**
+    （线节点→领地单元 + `RemoveLine`；**无 IsServer 门**）；
+  - **magic 7 = `CMPPropertyModifyer(property 9)`**；property 9 正是基类 `OnSetPosition` 撞人判死用的**击杀半径**
+    → **铁头 = 放大碰撞击杀半径**（纯客户端表现，服务端铁头只是兜底）。
+- **根因**：中继 `CF2C_UseSkill::OnMsgCommand` @0x38a518 → `CPlayer::UseSkill(player, id, level, true)`（完整执行）；
+  **客户端按键只发 `C2F #10`、不本地执行**，而服务端原本只把 `#19` 转发给**其他人**（`exclude_self=True`）
+  → **施法者本机永远不执行技能** → 固化看不到、被固化判死的敌人也看不到死亡（只能看到掉落）。
+- **修**：`#19` **也回发本机**（`send_field`）→ 施法者客户端按"离线那套"执行：固化领地视觉 + **本地判死**
+  （被线压死的敌人由本机客户端判死上报 → 双方都能看到死亡）；隐身/加速/冲刺等技能同理受益。
+- **撤销** `_cast_solidify` 的 `#17` 回发（其 +13 是 valuation=InitRhythmID 而非颜色 → 用户实测"假领地/幽灵长条"）；
+  分数归属仍由服务端固化保证（owner 归施法者）。
+- 冒烟 17/17。⚠️ 待实机：固化视觉/判死/计分；并留意其它技能是否因"回发本机"出现双执行（冷却/表现）。
+
+---
+
 ## 2026-10-08 — Magic9 轨迹固化改**服务端实现** + 铁头诊断增强〔`80e18a9`〕
 
 - **Magic9 固化（`_cast_solidify`）**：收到含 Magic9 的 `C2F #10` 时，用**服务端轨迹**闭环填充：
