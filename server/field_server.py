@@ -1400,8 +1400,13 @@ class FieldSession:
             if not new_match:                       # 迟到者：把**当前领地**放进 #1（否则只看到自家初始领地）
                 grid = bytes(MATCH.territory)
             item_entries, item_n = build_outer_items()
+            # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
+            #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
+            _remain = MATCH_LIMIT_MS
+            if MATCH.join_ms:
+                _remain = max(0, MATCH_LIMIT_MS - (now_ms() - MATCH.join_ms))
             succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
-                                                      field10=MATCH_LIMIT_MS,
+                                                      field10=_remain,
                                                       manor_count=len(TEAM_SPAWNS),
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
@@ -1563,11 +1568,13 @@ class FieldSession:
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         elif msg_id == C2F_POS_SYNC:
-            # [3][u16 x][u16 y][u32 t] —— 位置/时间同步（logic 像素）；用它更新玩家格坐标
-            if len(body) >= 4:
-                px = int.from_bytes(body[0:2], "little")
-                py = int.from_bytes(body[2:4], "little")
-                self.last_px = ((px // 16) & 0xFF, (py // 16) & 0xFF)
+            # [3][u16 x][u16 y][u32 t] —— "位置/时间同步"。
+            # ⚠️ 实测：按此解码出的 x 常为 0/乱跳（坐标系或偏移与假设不同）→ **不再用它更新 `last_px`**
+            #    （`last_px` 只信 `C2F #2` 的移动目标格；否则"盾贴身判定/拾取距离"全错——2026-10-08 实证）。
+            #    留 3 条采样日志，便于日后正确解码该消息。
+            if getattr(self, "_possync_log", 0) < 3:
+                self._possync_log = getattr(self, "_possync_log", 0) + 1
+                log.info("conv=%08x C2F #3 pos-sync raw=%s (ignored for last_px)", self.conv, payload[:16].hex())
         elif msg_id == C2F_MANOR_UNIT:
             # C2F #4 = 客户端上报"已画的新地块" `[4][u8 x][u8 y][u8 val]`（稀疏，不用于分数）
             if len(payload) >= 4:
