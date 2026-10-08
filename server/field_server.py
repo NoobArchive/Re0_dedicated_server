@@ -31,6 +31,7 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_player_kill,
                         build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
+                        build_notify_player_destroy,
                         build_notify_team_out, build_notify_property_change,
                         build_notify_collide_drop_out, build_notify_collide_exp_unit,
                         build_notify_cooldown_done, build_notify_use_skill,
@@ -1405,7 +1406,11 @@ class FieldSession:
                 # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（暂仅在敌方全灭=完胜时结算）。
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
-                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (队友若存活则队伍不出局)",
+                # ★真人死亡同步：本机已本地处理死亡（自己的轨迹已清）；向**其他人**广播
+                #   #3(objectID, killer=0) → 对方 `DestroyPlayer + CManor::RemovePlayer`（清轨迹线）。
+                #   否则对方轨迹线永存；且重生重建同 oid 时会因"重复创建"而崩溃。
+                self.broadcast(build_notify_player_destroy(self.object_id, 0), exclude_self=True)
+                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (broadcast #3 to others)",
                          self.conv, REBIRTH_MS)
             elif b"@ENEMYOUT" in payload:
                 mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)

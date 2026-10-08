@@ -847,6 +847,15 @@ def build_notify_player_move_to(object_id: int, from_px=(0, 0), to_px=(0, 0),
     return bytes([4, (object_id & 0x3F) | flags, mag & 0xFF, b3, b4, fx, fy])
 
 
+def build_notify_player_destroy(object_id: int, killer_id: int = 0) -> bytes:
+    """CF2C_NotifyPlayerDestroy（Field 原生 #3，3 字节）：`[u8 3][u8 objectID][u8 killerID]`。
+
+    killerID!=0 → 客户端对该角色 `KilledByPlayer + Die`；killerID==0 → `DestroyPlayer + CManor::RemovePlayer`
+    （移除角色并**清掉其轨迹线**）。实测：真人死亡不同步会导致对方轨迹线不消失 + 重生重建同 oid 时崩溃。
+    """
+    return bytes([3, object_id & 0xFF, killer_id & 0xFF])
+
+
 def build_notify_player_stop(object_id: int, px=(0, 0)) -> bytes:
     """CF2C_NotifyPlayerStop（Field 原生 #5，共 4 字节）：+1 id, +2 pixelX, +3 pixelY。"""
     return bytes([5, object_id & 0xFF, px[0] & 0xFF, px[1] & 0xFF])
