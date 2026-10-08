@@ -8,6 +8,23 @@
 
 ---
 
+## 2026-10-08 — 音乐链路（真实来源：SetMusic #10 → ctx → kind 判定）〔`3679c93`〕
+
+- **回答"登录 World 时服务端能否知道你用的音乐"：能。** 客户端在登录/换曲时发 `C2W_SetMusic(#10, i16 nMusicID)`
+  ——正是旧日志里被当未知包忽略的 `C2W #10 hex=2501` = `0x0125` = **293**。另外 `C2W_StartMatchTeam(#19)` 是空载荷，
+  不含音乐；选曲在客户端持久化为 `files/cache/user.ini` 的 `MusicID`（本次 293 是隐藏曲，手工改 ini）。
+- **实现**：World `#10` → `ACCOUNT_MUSIC[account]` + 重写 ctx（含 music）→ ctx `musicID(+16)`；
+  Field 进房读 ctx musicID → 用 `music.txt` 的 **`kind` 列集合**判定 Magic 15
+  （等价客户端 `CMusicConfig::IsTheKind(musicID, kind)`；`CMPMusicID::OnAdd/OnRemove` 命中后加属性
+  `{0→19 击杀, 1→20 领地, 2→21 节奏, 3→8 速度}`，与 `skilllevel.txt` 的 Magic15 参数 (类型,类型,万分比) 对上）。
+  `RE0_MUSIC_TYPE` 保留为测试覆盖。
+- 附带修复：ctx 现在带 musicID → **观战界面/其他玩家的"音乐"不再为空**（此前一直为 0 的原因）。
+- 数据：293（`netmusic/sugelan1jisu`）kind=`0;3` → 含古典(3) → **103 古典家园会真实触发**；
+  11（`music/gudian050`）kind=`{0}` → 注意**文件名是古典但 kind 不含 3**，判定以表为准。
+- [ ] 待实机：重登（客户端上报 #10）后，对局日志打 `MUSIC id=293 kinds=[0,3]`，103 生效。
+
+---
+
 ## 2026-10-08 — 修被动技能（World #71 toggle + ctx 补全 5 槽）〔`a3feed5`〕
 
 - **症状**（用户实测）：技能养成界面选了被动后**无法取消**；场上最多只生效 1 个被动。
