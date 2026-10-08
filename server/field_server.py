@@ -1442,8 +1442,13 @@ class FieldSession:
                         continue
                     i2 = my * MANOR_W + mx
                     if op == 1:
+                        # ★同队重复上报：两名队友共用一面领地旗（manorID 相同），**双方客户端都会报同一批格**
+                        #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已被本队成员拥有 → 保持**首次上报者**
+                        #   （=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
+                        v = TERRITORY[i2]
+                        if not (v != 0xFF and (v >> 4) == self.manor_index):
+                            TERRITORY_OWNER[i2] = self.object_id
                         TERRITORY[i2] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
-                        TERRITORY_OWNER[i2] = self.object_id          # ★新领地归绘制者（成员分）
                         applied += 1
                     elif op == 2:
                         v = TERRITORY[i2]
