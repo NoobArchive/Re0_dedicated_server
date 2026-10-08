@@ -832,13 +832,19 @@ def build_notify_player_move_to(object_id: int, from_px=(0, 0), to_px=(0, 0),
     to=FormatPixelToLogicCenter(16*a2[5], 16*a2[6]+16*a2[2])。坐标是**格索引**(0..119)。
     """
     fx, fy = from_px[0] & 0xFF, from_px[1] & 0xFF
-    ty = to_px[1] & 0xFF
-    b5 = fx
-    b6 = fy
-    b2 = (ty - fy) & 0xFF
-    b3 = ((speed & 0x0F) << 4)
+    tx, ty = to_px[0] & 0xFF, to_px[1] & 0xFF
+    dx, dy = tx - fx, ty - fy
+    b3 = (speed & 0x0F) << 4          # 高半字节=速度低 4 位；低半字节=from 的亚格偏移（取 0）
     b4 = (speed >> 4) & 0xFF
-    return bytes([4, object_id & 0x3F, b2, b3, b4, b5, b6])
+    # flags（a2[1]&0xC0）：0x00=下(+y) 0x40=右(+x) 0x80=上(-y) 0xC0=左(-x)
+    #   （负方向：客户端用 `4095*b2` → 16*4095 ≡ -16 (mod 2^16)，即 -1 格/单位）
+    if dx == 0 and dy != 0:
+        flags, mag = (0x00, dy) if dy > 0 else (0x80, -dy)
+    elif dy == 0 and dx != 0:
+        flags, mag = (0x40, dx) if dx > 0 else (0xC0, -dx)
+    else:                              # 非轴对齐（服务端逐格走，正常不会出现）→ 退化为下移 1 格
+        flags, mag = 0x00, 1
+    return bytes([4, (object_id & 0x3F) | flags, mag & 0xFF, b3, b4, fx, fy])
 
 
 def build_notify_player_stop(object_id: int, px=(0, 0)) -> bytes:
