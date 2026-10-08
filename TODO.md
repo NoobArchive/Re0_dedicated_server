@@ -14,10 +14,10 @@
     （日志实锤：19:21:40 两个会话的 `C2F #12` sample 完全相同）→ "后到者覆盖 owner"=最后上报者得分。
   - 服务端已修（本日提交）：同队重复上报 **保持首次上报者**（≈本地产生者）；空格/敌队格正常更新。
   - ▸ **根因根治（客户端）**：`.so` 钩子只上报"**本机玩家产生**"的格（需区分 `CManor::OnAddUnit` 调用者）
-    ——既精确归属、又省一半 `C2F #12` 流量。见客户端 `todo.md`。
+    ——既精确归属、又省一半 `C2F #12` 流量。见客户端 `TODO.md`。
 - [ ] **★击杀归属**（客户端改动）：`OnDie(Killer,…)` 把 Killer 的 objectID 带进上报
   （`@SELFOUT <killerOid>` / `@ENEMYOUT <oid> <killerOid>`）；服务端广播 `#3(victim, killer)`、
-  击杀分/掉落归位、**铁头（Magic7）击杀**。需 overlay 改 + 重新打包（见客户端 `todo.md`）。
+  击杀分/掉落归位、**铁头（Magic7）击杀**。需 overlay 改 + 重新打包（见客户端 `TODO.md`）。
 - [ ] **`C2F #5 ExitRoom`**：未处理（客户端正常退出不清会话，靠 30s 空闲回收）。建议做掉。
 - [ ] **死代码清理**：`ENEMY_TEAMS` / `LOCAL_MARK` / `check_ai_kills` / `on_client_manor_cell` / `MANOR_GRID` /
   服务端填充路径（`send_manor_fill`+`_fill_enclosed`，方案C 后仅分数用途，可标 deprecated）。
