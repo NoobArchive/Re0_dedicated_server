@@ -38,6 +38,11 @@
 - [ ] **jinengjiacheng HUD（技能积分加成提示）调查**：元素在 .so 原生侧（`jinengjiacheng.wenzi/.shuzifuhao`
   节点 + `fx/cfg/jineng_jiacheng_{zi,da,xiao}.eft`；另有 `texiaojiachengda.*`）。
   下一步：找这些字符串 xref → 反编译控制函数，确认它读什么（技能配置？某 prop？），再决定服务端是否需下发信号。
+  ▸ 2026-10-08 续（xref 定位）：元素属 **`CRhythmWnd`（节奏窗）**——`OnCreated` @`0x3c34e4`：
+    `GetDlgChild("jinengjiacheng.wenzi")`（实例 `This+10`）与 `AssignDlgChildToWnd(This+13, "jinengjiacheng.shuzifuhao")`；
+    `texiaojiachengda.wenzi/.shuzifuhao` 则属 `CGameMain::OnCreated`。
+    **先肉眼验证**：技能已改"本机执行"（`#19` 回发本机）后该 HUD 可能**已经会亮**；若仍不亮，再找写 `This+10/13` 的函数
+    （候选 `CRhythmWnd::NotifyRhythm`/`UpdateNoticeBar`/`ClickRhythm`/`ShowValuationTips`）。
 - [ ] **Magic9 轨迹固化（调查结论）**：服务端**无实现**；现象来自客户端——使用者本机不执行固化
   （服务器模式本地技能路径被跳过），而**其他客户端**经 `#19 UseSkill` 中继后**为使用者执行**了固化
   → 新格由"其他方客户端"上报 → 分数归其他方。修法（择一）：
