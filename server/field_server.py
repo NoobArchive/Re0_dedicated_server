@@ -353,6 +353,26 @@ def check_exp_pickups():
             best.take_exp_unit(uid, cx, cy)
 
 
+def _safe_spawn_cell(team: int):
+    """安全重生格（复刻 `Teambattlerebornsaferange`）：队出生点 ±10 内优先**仍属本队**的格，
+    其次**空格**，最后退回原始出生点。用于 AI 重生 + 真人 `_safe_spawn`。
+    """
+    sx, sy = TEAM_SPAWNS[team]
+    fallback = None
+    for r in range(0, 11):
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                x, y = sx + dx, sy + dy
+                if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
+                    continue
+                v = TERRITORY[y * MANOR_W + x]
+                if v != 0xFF and (v >> 4) == team:
+                    return (x, y)
+                if v == 0xFF and fallback is None:
+                    fallback = (x, y)
+    return fallback or (sx, sy)
+
+
 CONCRETE_KILL_RANGE = 1    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev）
 
 
@@ -379,6 +399,17 @@ def check_concrete_kills():
             vx, vy = v.last_px
             if max(abs(vx - kx), abs(vy - ky)) <= CONCRETE_KILL_RANGE:
                 k._pvp_kill(v)                    # 本 tick 多目标都杀（下 tick 再判其它）
+        # 对 AI（占位）：位置取 AI_POS（AI 不移动）；未死（不在 ai_dead_until）且非同队/未出局
+        for _a_oid, (_ax, _ay) in list(AI_POS.items()):
+            if _a_oid in MATCH.reals or _a_oid not in SLOT_TEAM:
+                continue
+            if _a_oid in MATCH.ai_dead_until:
+                continue
+            _at = SLOT_TEAM[_a_oid]
+            if _at == k.manor_index or _at in MATCH.teams_out:
+                continue
+            if max(abs(_ax - kx), abs(_ay - ky)) <= CONCRETE_KILL_RANGE:
+                k.on_enemy_killed(_a_oid, k.object_id)   # 复用 AI 击杀流程（去重/记分/掉落）
 
 
 def territory_score(manor_index: int) -> int:
@@ -746,17 +777,8 @@ class FieldSession:
         return
 
     def _safe_spawn(self, team: int):
-        """重生点：队伍出生点若已被别人占，就在 ±10 格（Teambattlerebornsaferange）内找仍属于自己的格。"""
-        sx, sy = TEAM_SPAWNS[team]
-        for r in range(0, 11):
-            for dy in range(-r, r + 1):
-                for dx in range(-r, r + 1):
-                    x, y = sx + dx, sy + dy
-                    if 0 <= x < MANOR_W and 0 <= y < MANOR_H:
-                        v = TERRITORY[y * MANOR_W + x]
-                        if v != 0xFF and (v >> 4) == team:
-                            return (x, y)
-        return (sx, sy)
+        """重生点：复刻 `Teambattlerebornsaferange`（本队领地 → 空格 → 原始出生点）。"""
+        return _safe_spawn_cell(team)
 
     def on_enemy_killed(self, oid: int, killer_oid: int = 0):
         """敌方成员（AI）被击杀：记明细/计分 + Match 级去重；出局判定交给 `eval_teams_out()`。
@@ -1767,8 +1789,9 @@ def main():
                             if _team in MATCH.teams_out:
                                 log.info("AI respawn skipped: oid=%d team=%d out", _oid, _team)
                                 break
-                            _sx, _sy = TEAM_SPAWNS[_team]
+                            _sx, _sy = _safe_spawn_cell(_team)     # ★安全格（别重生在敌方领地）
                             AI_POS[_oid] = (_sx, _sy)
+                            log.info("AI respawn oid=%d team=%d at (%d,%d)", _oid, _team, _sx, _sy)
                             _m = build_notify_player_create(
                                 object_id=_oid, pos=(_sx, _sy),
                                 name=TEAM_NAMES[_team][list(_members).index(_oid)],
