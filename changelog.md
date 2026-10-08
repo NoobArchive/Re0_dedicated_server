@@ -8,6 +8,24 @@
 
 ---
 
+## 2026-10-08 — 收尾：多端修复补遗 + 代码审查/TODO 汇总〔`27691dc` `2f54bd2`〕
+
+- 修复：① **死亡期间不再拾取**（否则尸体会吃掉自己掉的宝石）；② **对局倒计时改 Match 级统一**
+  （所有会话同时结算，修"两客户端倒计时不同/先到的单独结算"）；③ 排行榜 `director_id` 改传**队伍ID**
+  （原传对象ID，第二人 oid=4 对不上条目键 → 客户端"我的积分"显示哨兵 `99999999`）。
+- **代码审查发现**（详见 `docs/__next-session/NEXT-SESSION-6.md` §2）：
+  - **死代码**：`ENEMY_TEAMS` / `LOCAL_MARK` / `self.dead_until` / `_respawn_ai` / `check_ai_kills` /
+    `on_client_manor_cell` / `MANOR_GRID` / 服务端填充路径；**`C2F #5 ExitRoom` 完全未处理**（靠 30s 空闲回收）。
+  - **待修正确性**：灭队/胜负仍 per-session（应抬 Match 级）；击杀归属缺失（`@SELFOUT` 不带 killer →
+    铁头击杀/真人互杀计分）；同队共享领地 → 水晶被同一人全抢；同队多真人时队伍分只取一个会话；
+    结算名单仍是占位名；KCP `srx_rto` 固定/重传字段不更新。
+  - **多模式准备**：抽 `MatchMode`（`scene_list.xml` 的 `nRoomType/nLimitTime/宽度/颜色/人数/出生点/结算`）；
+    World 预备窗 + roster 下发（当前 `#4` 在 2 秒就发、早于客户端 10s 匹配窗）。
+- 文档：新增 `docs/skill-tables.md`（真 ID ↔ 名称 ↔ Magic 全表）；`field-protocol.md` 补多端/死亡同步（§8）；
+  交接定稿 `docs/__next-session/NEXT-SESSION-6.md`。
+
+---
+
 ## 2026-10-08 — 三修：死亡动画 / 真人死亡掉落 / 击杀记录 Match 级去重〔`ed3a78a`〕
 
 - **① 对方看不到死亡动画**：`#3` 的 `killer=0` 分支是"直接销毁"；改用**哨兵 `killer=0xFF`**
