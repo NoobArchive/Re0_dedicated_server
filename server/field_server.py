@@ -331,7 +331,7 @@ def load_field_contex(account: int) -> bytes:
     return b""
 
 # 所有活动会话（用于广播移动）
-SESSIONS: dict[int, "FieldSession"] = {}
+SESSIONS: dict[tuple[int, tuple], "FieldSession"] = {}   # key = (conv, addr)：conv 是房间级、endpoint 区分客户端
 
 # C2F（1 字节 ID）
 C2F_QUERY_JOIN_ROOM = 0
@@ -492,8 +492,8 @@ class FieldSession:
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.finish_deadline = None     # 结算预约时刻（None=未预约；到点由主循环 _finish_commit）
         self.join_ms = now_ms()
-        self.last_seen_ms = 0
-        SESSIONS[conv] = self
+        self.last_seen_ms = now_ms()
+        SESSIONS[(conv, addr)] = self
 
     def broadcast(self, payload: bytes, exclude_self: bool = True):
         """把 F2C 载荷发给除自己外的所有已进房会话。"""
@@ -1065,6 +1065,7 @@ class FieldSession:
 
     def on_datagram(self, addr, data: bytes):
         self.addr = addr
+        self.last_seen_ms = now_ms()
         if len(data) < 2:
             return
         chan = data[0]
@@ -1159,8 +1160,12 @@ class FieldSession:
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
             # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的；不足时复用首个）
-            oid = next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0])
-            if oid in AI_POS:            # 该坑位当前是占位 AI → 真人顶替（用 #2 覆盖）
+            _reuse = next((o for o, s in MATCH.reals.items()
+                           if s is not self and s.account == account), None)
+            oid = _reuse or next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0])
+            if _reuse:
+                log.info("conv=%08x account=%d 重连 → 复用坑位 %d", self.conv, account, _reuse)
+            elif oid in AI_POS:          # 该坑位当前是占位 AI → 真人顶替（用 #2 覆盖）
                 AI_POS.pop(oid, None)
                 AI_DEAD.discard(oid)
                 log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
@@ -1475,6 +1480,15 @@ def main():
     last_kcpstate = 0
     while True:
         now = now_ms()
+        # 空闲会话回收：>30s 无任何数据报 → 移除（重连会新建会话；避免陈旧会话堆积/占坑）
+        for _k, _s in list(SESSIONS.items()):
+            if now - _s.last_seen_ms > 30000:
+                SESSIONS.pop(_k, None)
+                for _o in [o for o, rs in MATCH.reals.items() if rs is _s]:
+                    MATCH.reals.pop(_o, None)
+                if not MATCH.reals:
+                    MATCH.started = False
+                log.info("session removed (idle 30s): conv=%08x addr=%s", _s.conv, _s.addr)
         # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
         for sess in list(SESSIONS.values()):
             if sess.joined:
@@ -1537,7 +1551,7 @@ def main():
                 conv = struct.unpack_from("<I", data, 2)[0]
             else:
                 conv = 0
-            sess = SESSIONS.get(conv)
+            sess = SESSIONS.get((conv, addr))
             if sess is None:
                 sess = FieldSession(conv, addr, sock)
                 log.info("new session conv=%08x from %s", conv, addr)
