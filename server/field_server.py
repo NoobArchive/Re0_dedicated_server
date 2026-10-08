@@ -373,7 +373,7 @@ def _safe_spawn_cell(team: int):
     return fallback or (sx, sy)
 
 
-CONCRETE_KILL_RANGE = 1    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev）
+CONCRETE_KILL_RANGE = 2    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；客户端视觉 1~2 格内即贴身）
 
 
 def check_concrete_kills():
@@ -391,6 +391,25 @@ def check_concrete_kills():
         if not _act or now >= _act[0]:
             continue
         kx, ky = k.last_px
+        # 诊断（~1s/持盾者）：持盾时最近的敌队目标距离（判断"盾没生效"是距离问题还是别的问题）
+        if now - getattr(k, "_concrete_log_ms", 0) > 1000:
+            k._concrete_log_ms = now
+            _best = None
+            for _o2, _v2 in list(MATCH.reals.items()):
+                if _v2 is k or not _v2.joined or _v2.dead or _v2.manor_index == k.manor_index:
+                    continue
+                _dd = max(abs(_v2.last_px[0] - kx), abs(_v2.last_px[1] - ky))
+                _best = _dd if _best is None else min(_best, _dd)
+            for _ao, (_ax, _ay) in AI_POS.items():
+                if _ao in MATCH.reals or _ao not in SLOT_TEAM or _ao in MATCH.ai_dead_until:
+                    continue
+                _t2 = SLOT_TEAM[_ao]
+                if _t2 == k.manor_index or _t2 in MATCH.teams_out:
+                    continue
+                _dd = max(abs(_ax - kx), abs(_ay - ky))
+                _best = _dd if _best is None else min(_best, _dd)
+            log.info("conv=%08x CONCRETE active px=%s nearest-enemy=%s range=%d",
+                     k.conv, k.last_px, _best, CONCRETE_KILL_RANGE)
         for _v_oid, v in list(MATCH.reals.items()):
             if v is k or not v.joined or v.finished or v.dead:
                 continue
@@ -857,6 +876,34 @@ class FieldSession:
         self._credit_kill(victim.object_id, base=victim.last_px, level=victim.level)
         log.info("conv=%08x PVP KILL victim=%d by=%d", self.conv, victim.object_id, self.object_id)
         eval_teams_out()
+
+    def _cast_solidify(self):
+        """★Magic9 轨迹固化（服务端实现，2026-10-08 第 7 轮·续）——修"施法者看不到 + 分数归别人"。
+
+        背景：客户端侧的固化只在**其他客户端**的本地模拟里执行（本机不执行）→ 施法者看不到领地形成，
+        且新格由"其他方客户端"上报 → 分数归其他方。服务端在收到含 Magic9 的 `C2F #10` 时：
+          ① 用**服务端轨迹**算闭环填充（`_fill_enclosed`，写 TERRITORY）；
+          ② 新格 owner 归**施法者**（同队"首次上报者"规则下不会被队友的迟到上报翻走）；
+          ③ 填充格用 `#17` **只回发施法者**（补上他看不到的视觉；其他客户端本地已模拟出同形领地）。
+        """
+        if not self.trail_set:
+            return
+        n, cells, _cand = _fill_enclosed(self.trail_set, self.manor_index, self.color)
+        self.trail.clear()
+        self.trail_set.clear()
+        if n <= 0 or not cells:
+            return
+        _mark = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
+        _mates = TEAM_MEMBER_OIDS[self.manor_index] if self.manor_index < len(TEAM_MEMBER_OIDS) else ()
+        for (cx, cy) in cells:
+            i = cy * MANOR_W + cx
+            if TERRITORY_OWNER[i] not in _mates:     # 队员已持有 → 保留（首次上报者）；否则归施法者
+                TERRITORY_OWNER[i] = self.object_id
+            TERRITORY[i] = _mark
+        self.outbox.extend(build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
+                           for (cx, cy, side) in FieldSession._squares_for(cells))
+        log.info("conv=%08x SOLIDIFY(Magic9) +%d cells -> #17 回发施法者(仅本机) x%d",
+                 self.conv, n, len(self.outbox))
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
@@ -1543,10 +1590,9 @@ class FieldSession:
                     i2 = my * MANOR_W + mx
                     if op == 1:
                         # ★同队重复上报：两名队友共用一面领地旗（manorID 相同），**双方客户端都会报同一批格**
-                        #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已被本队成员拥有 → 保持**首次上报者**
-                        #   （=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
-                        v = TERRITORY[i2]
-                        if not (v != 0xFF and (v >> 4) == self.manor_index):
+                        #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已**被本队成员持有**（owner）→
+                        #   保持首次上报者（=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
+                        if TERRITORY_OWNER[i2] not in TEAM_MEMBER_OIDS[self.manor_index]:
                             TERRITORY_OWNER[i2] = self.object_id
                         TERRITORY[i2] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
                         applied += 1
@@ -1596,6 +1642,9 @@ class FieldSession:
             cd = _row["cd"] if _row else 15000
             # Magic：登记限时 buff；冷缩 = 被动 Magic20 + 本技能自带 Magic20
             _cdr = self.magic_cdr() + self._apply_skill_magics(skill_id, level)
+            # ★Magic9 轨迹固化：服务端替施法者闭环（视觉 + 归属），见 `_cast_solidify`
+            if _row and any(_m[0] == 9 for _m in _row["magics"]):
+                self._cast_solidify()
             if MAGIC_CDR_IS_PERMILLE:
                 cd = cd * (10000 - min(_cdr, 9000)) // 10000
             else:
