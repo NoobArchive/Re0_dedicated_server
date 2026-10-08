@@ -8,6 +8,37 @@
 
 ---
 
+## 2026-10-08 — ★死亡掉落 + 服务端拾取（提交 `99d001b`）
+
+### 实现（`server/field_server.py`）
+- **击杀掉落**：`@ENEMYOUT` → `on_enemy_killed` → `_spawn_death_drops(oid)`：
+  在尸体处（`AI_POS`，AI 重生后同步更新）±2 格随机撒 `dropitemmin..max` 个道具
+  （当前按 1 级 = 2..4 个；`DROP_RANGE` 表 = `explevel.txt`；原版 `rand(min,max)+extra` 封顶 30），走 **F2C #8**；
+  掉落物 objectID 从 **2000** 起（避开：玩家 1..6、外围道具 100..104、经验水晶 1000..1059），场上上限 120。
+- **拾取判定**（`check_drop_pickup`，与经验水晶同 5Hz）：距本机 ≤ `PickRange=4` 格 **或 掉落格已被自己领地覆盖**
+  （"圈地拾取"）→ 发 **F2C #9**（`[9][u16 playerObjID][u16 itemObjID]`）+ 兜底 **F2C #23 prop0=拾取总数**
+  （防"本地吸附先销毁、#9 晚到找不到物件不计数"）；结算 JSON 增加 `pickupCoin`。
+- 移除 join 时的测试掉落（旧 ids `[0,0,15,15,15]` 系误用——ids 不是模型ID，见下）。
+
+### 反编译纠正（libShellClient；同步更新 `docs/field-protocol.md` §6.8/§6.10）
+- **★#8 的 ids 数组 = 对象ID（服务端指定）**，不是模型ID：`CreateItem(u16)` 的 u16 即注册到场景的
+  objectID（`GetCharacterByID` 按它二分查找；`#9/#26` 均以此寻址）。经验水晶（`#25`）的 objectID
+  同理由服务端指定——两套 ID 区段别撞。
+- **★#8 的外观模型不由消息决定**：`CGameScene::DropOut` 内部按 `GetRoomType()` 选 `SItemContext[0]`
+  = 15（团队房）/ 0（通房）→ **团队房掉落物呈"经验盒（jingyanhezi）"外观**（原版怪癖，不是金币）。
+- **死亡链**：`CPlayer::KilledByPlayer` = 击杀分（`GetPrize(4)=400`；另有 ×2 条件、×`(1+prop19/10000)`）
+  + **经验按 `rebirthExpRatio` 折算**（10000=100%、6000=60%、5000=50%）+ `DropOut(pos, level, extra)` 掉道具。
+- **拾取链**：`#9` handler（`0x38a4a4`，**直接尾调用基类** → 服务器模式有效）→ `AddFlyEffect` +
+  `OnCollideDropOut` →（虚表+100）`PickUpCoin` →（虚表+204）`AddSimple32Property(eSPT32_PickUpCoin=0, +1)`
+  + HUD 刷新 + `SetState(item,3)` 销毁。**本地 `OnCircle` 只销毁物件、不计数**（计数必须 #9/#23 驱动）。
+- ⚠️ 团队房下客户端本地掉落（`CGameSceneClient::DropOut` vtable+236）被 `if (IsServer()) return;` 跳过 → 掉落只能服务端发。
+
+### 待实机验证
+- [ ] 击杀后掉落出现（外观=经验盒）、走过去吸附/计数、**圈地盖住掉落格 → 飞向自己并消失**。
+- [ ] 多客户端时掉落/拾取的互见（`broadcast` 已预留）。
+
+---
+
 ## 2026-10-06
 
 ### ★KCP 根因修复（真凶）：`_parse_una` 过滤条件写反 → 丢包即永久卡死
