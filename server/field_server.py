@@ -203,6 +203,7 @@ class Match:
     def __init__(self):
         self.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
         self.ai_dead: set[int] = set()
+        self.ai_dead_until: dict[int, int] = {}     # AI 死亡→重生时刻（Match 级；多客户端去重用）
         self.ai_pos: dict[int, tuple[int, int]] = {}
         self.drops: dict[int, tuple[int, int]] = {}
         self.drop_id_next = [DROP_ID_BASE]
@@ -226,6 +227,7 @@ def territory_reset():
     MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     TERRITORY = MATCH.territory
     AI_DEAD.clear()
+    MATCH.ai_dead_until.clear()
     AI_POS.clear()
     DROPS.clear()
     DROP_ID_NEXT[0] = DROP_ID_BASE
@@ -644,16 +646,20 @@ class FieldSession:
         return (sx, sy)
 
     def on_enemy_killed(self, oid: int):
-        """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。"""
+        """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。
+
+        ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 必须 **Match 级去重**，
+        只认**第一次**上报（否则两边都把同一 AI 记成"自己击杀"）。
+        """
+        if oid in MATCH.ai_dead_until:
+            return                                  # 同一 AI 的死亡已被（别人）上报过
+        MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
+        AI_DEAD.add(oid)
         self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
         self.kill_count = sum(self.battle_kills.values())
         # Magic 4/16（击杀分加成，万分比）——复刻 CPlayer::KilledByPlayer 里 prop19 的用法
         _kb = self.magic_score_bonus(0)
         self.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
-        if oid in self.dead_until:
-            return                                  # 同一次死亡重复上报
-        self.dead_until[oid] = now_ms() + REBIRTH_MS
-        AI_DEAD.add(oid)
         self._spawn_death_drops(oid)                # 死亡掉落（#8；按死者等级）
         self.send_field(build_notify_property_change(1, self.kill_count))
         self.send_field(build_notify_property_change(16, self.kill_score))
@@ -661,7 +667,7 @@ class FieldSession:
                  self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
         enemies = [t for t in range(len(TEAM_SPAWNS)) if t != self.manor_index]
         for team, members in enumerate(TEAM_MEMBER_OIDS):
-            if oid in members and all(m in self.dead_until for m in members):
+            if oid in members and all(m in MATCH.ai_dead_until for m in members):
                 if team in enemies and team not in self.teams_out:
                     self.teams_out.add(team)
                     color = TEAM_COLORS[team] if team < len(TEAM_COLORS) else 0
@@ -670,7 +676,7 @@ class FieldSession:
                     if all(t in self.teams_out for t in enemies) and not self.finished:
                         self._finish_match(2)       # 敌方全灭 → 完胜
 
-    def _spawn_death_drops(self, oid: int):
+    def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
 
         逆向对照（libShellClient）：CPlayer::KilledByPlayer → CGameScene::DropOut(pos, level, extra)，
@@ -680,8 +686,10 @@ class FieldSession:
         if len(DROPS) >= DROP_CAP:
             log.info("conv=%08x DROP skipped: cap %d reached", self.conv, DROP_CAP)
             return
-        base = AI_POS.get(oid, TEAM_SPAWNS[0])
-        lo, hi = DROP_RANGE[0]      # 占位 AI 无等级 → 按 1 级（2..4 个）
+        if base is None:
+            _s = MATCH.reals.get(oid)
+            base = _s.last_px if _s is not None else AI_POS.get(oid, TEAM_SPAWNS[0])
+        lo, hi = DROP_RANGE[min(max(level, 1), len(DROP_RANGE)) - 1]
         n = min(random.randint(lo, hi) + self.magic_drop_bonus(), DROP_MAX)   # Magic 14：掉落数加成
         cells = []
         for _ in range(n):
@@ -1406,11 +1414,11 @@ class FieldSession:
                 # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（暂仅在敌方全灭=完胜时结算）。
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
-                # ★真人死亡同步：本机已本地处理死亡（自己的轨迹已清）；向**其他人**广播
-                #   #3(objectID, killer=0) → 对方 `DestroyPlayer + CManor::RemovePlayer`（清轨迹线）。
-                #   否则对方轨迹线永存；且重生重建同 oid 时会因"重复创建"而崩溃。
-                self.broadcast(build_notify_player_destroy(self.object_id, 0), exclude_self=True)
-                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (broadcast #3 to others)",
+                # killer 用哨兵 0xFF：查不到该角色 → killer 为空但仍走 `KilledByPlayer + Die`（**有死亡动画**）；
+                #   killer=0 则是"直接销毁"分支（无动画）。
+                self.broadcast(build_notify_player_destroy(self.object_id, 0xFF), exclude_self=True)
+                self._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)   # 真人死亡也掉宝石
+                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (#3 sent, drops spawned)",
                          self.conv, REBIRTH_MS)
             elif b"@ENEMYOUT" in payload:
                 mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
@@ -1541,11 +1549,22 @@ def main():
                 # 重生倒计时到点 → 复活
                 if s.joined and not s.finished and s.dead and now >= s.respawn_at:
                     s.respawn()
-                # 敌方 AI 重生（3s）
-                for _oid in [o for o, t in s.dead_until.items() if now >= t]:
-                    del s.dead_until[_oid]
+                # 敌方 AI 重生（3s；Match 级 → 向所有会话广播 #2）
+                for _oid in [o for o, t in MATCH.ai_dead_until.items() if now >= t]:
+                    del MATCH.ai_dead_until[_oid]
                     AI_DEAD.discard(_oid)
-                    s._respawn_ai(_oid)
+                    for _team, _members in enumerate(TEAM_MEMBER_OIDS):
+                        if _oid in _members:
+                            _sx, _sy = TEAM_SPAWNS[_team]
+                            AI_POS[_oid] = (_sx, _sy)
+                            _m = build_notify_player_create(
+                                object_id=_oid, pos=(_sx, _sy),
+                                name=TEAM_NAMES[_team][list(_members).index(_oid)],
+                                account_id=0, team_id=_team + 1, equip_id=2 + _team)
+                            for _s in list(SESSIONS.values()):
+                                if _s.joined and not _s.finished:
+                                    _s.send_field(_m)
+                            break
                 # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
                 for sid in [k for k, until in s.skill_cd.items() if now >= until]:
                     log.info("conv=%08x skill CD done -> F2C #20 skillID=%d", s.conv, sid)
