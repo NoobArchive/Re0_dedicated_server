@@ -750,6 +750,8 @@ class FieldSession:
     def check_exp_pickup(self):
         """经验水晶拾取：(a) 玩家距 ≤PickExpRange 格，或 (b) 水晶所在格已被自己领地覆盖
         （圈地吃水晶）→ 发 #26 并加经验。"""
+        if self.dead:                   # ★死亡/等待重生期间不拾取（否则尸体会吃掉自己掉的宝石）
+            return
         if now_ms() - getattr(self, "_exp_chk_log", 0) > 5000:
             self._exp_chk_log = now_ms()
             log.info("conv=%08x exp-chk px=%s nearest=%s units=%d exp=%d", self.conv, self.last_px,
@@ -783,6 +785,8 @@ class FieldSession:
         判定后发 F2C #9：客户端 → AddFlyEffect + OnCollideDropOut → PickUpCoin(+1) + 除物。
         （拾取计数只有 #9 链路会给：本地 OnCircle 只 SetItemState(3)，不涨 PickUpCoin。）
         """
+        if self.dead:                   # ★死亡/等待重生期间不拾取
+            return
         if not DROPS:
             return
         px, py = self.last_px
@@ -984,7 +988,7 @@ class FieldSession:
         my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
         data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
-                "runTime": int((now_ms() - self.join_ms) // 1000) & 0xFFFFFFFF,
+                "runTime": int((now_ms() - (MATCH.join_ms or self.join_ms)) // 1000) & 0xFFFFFFFF,
                 "allScore": my_all,
                 "areaScore": my_area,
                 "comboScore": _combo,
@@ -1543,9 +1547,12 @@ def main():
         if now - last_bc >= 1000:
             last_bc = now
             # 对局倒计时：到点 → 结算（类型 0=时间到）。这是最可靠的结束条件。
+            # 对局倒计时（Match 级统一）：到点 → 所有会话**一起**结算（避免两客户端倒计时不同 / 先到的单独结算）
+            if MATCH.join_ms and (now - MATCH.join_ms) >= MATCH_LIMIT_MS:
+                for s in list(SESSIONS.values()):
+                    if s.joined and not s.finished:
+                        s._finish_match(0)
             for s in list(SESSIONS.values()):
-                if s.joined and not s.finished and (now - s.join_ms) >= MATCH_LIMIT_MS:
-                    s._finish_match(0)
                 # 重生倒计时到点 → 复活
                 if s.joined and not s.finished and s.dead and now >= s.respawn_at:
                     s.respawn()
