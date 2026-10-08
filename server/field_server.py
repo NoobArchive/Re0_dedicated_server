@@ -353,6 +353,34 @@ def check_exp_pickups():
             best.take_exp_unit(uid, cx, cy)
 
 
+CONCRETE_KILL_RANGE = 1    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev）
+
+
+def check_concrete_kills():
+    """★铁头（Magic7 / 技能 5 铜墙铁壁）：开盾期间与敌队真人的**碰撞直接击杀**（服务端权威，~5Hz）。
+
+    背景（2026-10-08 实测）：客户端侧跨端碰撞判死不生效——受害方客户端没有盾状态（`#19` 只播动画），
+    击杀方客户端也不上报真人判死 → 双方都死不了。故由服务端实现：盾主 × 非同队真人，格距 ≤1 → `_pvp_kill`。
+    （AI 不在此列：客户端的本地逻辑本来就能撞死 AI，且按 `@ENEMYOUT` 上报/去重。）
+    """
+    now = now_ms()
+    for _k_oid, k in list(MATCH.reals.items()):
+        if not (k.joined and not k.finished) or k.dead:
+            continue
+        _act = k.magic_active.get(7)              # (到期时刻, p1..p4)
+        if not _act or now >= _act[0]:
+            continue
+        kx, ky = k.last_px
+        for _v_oid, v in list(MATCH.reals.items()):
+            if v is k or not v.joined or v.finished or v.dead:
+                continue
+            if v.manor_index == k.manor_index:    # 队友不杀
+                continue
+            vx, vy = v.last_px
+            if max(abs(vx - kx), abs(vy - ky)) <= CONCRETE_KILL_RANGE:
+                k._pvp_kill(v)                    # 本 tick 多目标都杀（下 tick 再判其它）
+
+
 def territory_score(manor_index: int) -> int:
     n = 0
     for v in TERRITORY:
@@ -751,16 +779,7 @@ class FieldSession:
             if killer_oid and killer_oid != oid and not victim.dead and not victim.finished:
                 _k = MATCH.reals.get(killer_oid)
                 if _k is not None and _k.joined and not _k.finished:
-                    victim.dead = True
-                    victim.respawn_at = now_ms() + REBIRTH_MS
-                    _msg = build_notify_player_destroy(oid, killer_oid)
-                    for _s in list(SESSIONS.values()):
-                        if _s.joined and not _s.finished and _s is not _k:
-                            _s.send_field(_msg)
-                    _k._credit_kill(oid, base=victim.last_px, level=victim.level)
-                    log.info("conv=%08x PVP KILL victim=%d by=%d (client-judged; #3 to all but killer)",
-                             self.conv, oid, killer_oid)
-                    eval_teams_out()
+                    _k._pvp_kill(victim)
                     return
             log.info("conv=%08x ENEMYOUT real-victim oid=%d killer=%d ignored (dead=%s)",
                      self.conv, oid, killer_oid, victim.dead)
@@ -797,6 +816,25 @@ class FieldSession:
         self.send_field(build_notify_property_change(1, self.kill_count))
         self.send_field(build_notify_property_change(16, self.kill_score))
         self._spawn_death_drops(victim_oid, base=base, level=level)
+
+    def _pvp_kill(self, victim: "FieldSession"):
+        """PvP 强杀（服务端权威，2026-10-08 第 7 轮·续）：victim 判死 + `#3`(除击杀方) + 击杀者记分 + 出局判定。
+
+        用于：① 击杀方客户端判死上报（`@ENEMYOUT <真人> <killer>`）；② 服务端铁头碰撞（Magic7，`check_concrete_kills`）。
+        `#3` **发给除击杀方外所有会话**（含受害者本人——受害方客户端没有盾状态，必须由服务端告知死亡；
+        击杀方本地已处理过，重发会二次死亡崩溃）。
+        """
+        if victim.dead or victim.finished:
+            return
+        victim.dead = True
+        victim.respawn_at = now_ms() + REBIRTH_MS
+        _msg = build_notify_player_destroy(victim.object_id, self.object_id)
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished and _s is not self:
+                _s.send_field(_msg)
+        self._credit_kill(victim.object_id, base=victim.last_px, level=victim.level)
+        log.info("conv=%08x PVP KILL victim=%d by=%d", self.conv, victim.object_id, self.object_id)
+        eval_teams_out()
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
@@ -1688,6 +1726,7 @@ def main():
         if now - last_exp_chk >= 200:
             last_exp_chk = now
             check_exp_pickups()
+            check_concrete_kills()       # ★铁头（Magic7）服务端碰撞判死（第 7 轮·续）
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
                     s.check_drop_pickup()
