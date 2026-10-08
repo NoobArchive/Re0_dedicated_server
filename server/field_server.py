@@ -573,8 +573,9 @@ class FieldSession:
             iid = DROP_ID_NEXT[0]
             DROP_ID_NEXT[0] += 1
             DROPS[iid] = (cx, cy)
-            items.append((iid, cx * 16 + 8, cy * 16 + 8))
-        msg = build_notify_create_golds(items)
+            items.append((iid, cx, cy))       # ★positions = 格坐标（客户端 GetLogicCenterOnPixel → x*16+8）
+        bx, by = base[0] * 16 + 8, base[1] * 16 + 8
+        msg = build_notify_create_golds(items, base_px=(bx, by))   # base = 逻辑像素（飞散起点）
         self.send_field(msg)
         self.broadcast(msg)         # 多客户端：其他人也要看到掉落
         log.info("conv=%08x DROP x%d @%s oid=%d ids=%s", self.conv, len(items), base, oid,

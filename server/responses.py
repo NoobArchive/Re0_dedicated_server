@@ -760,13 +760,16 @@ def build_notify_player_kill(object_id: int) -> bytes:
     return bytes([15]) + (int(object_id) & 0xFFFF).to_bytes(2, "little") + b"\x00" * 5
 
 
-def build_notify_create_golds(objects) -> bytes:
+def build_notify_create_golds(objects, base_px=None) -> bytes:
     """
     CF2C_NotifyCreateGolds（Field 原生 #8）：服务端创建掉落物。
     结构（逆自 handler 0x38860c）：`u8 msgID=8, i16 x, i16 y, u8 count,
     count×u16 objID, count×(i16 x, i16 y)`。
     handler 调 `CGameScene::DropOut(pos, count, ids, positions)` → 每个 id 调 `CreateItem`。
     objects: [(obj_id, x, y), ...]；obj_id = **对象ID**（服务端指定；客户端按它注册 → #9 拾取寻址用）。
+    ★positions（objects[i][1..2]）= **格坐标**：客户端 `GetLogicCenterOnPixel(x,y)` 会转成
+    `(x*16+8, y*16+8)` 逻辑像素再 `MoveTo`（直接传像素会飞出地图！2026-10-08 实机修正）。
+    base_px: (bx, by) 逻辑像素，仅作物品飞散起点（不传则用 objects[0] 的格坐标——只适合测试）。
     模型不由本包决定：客户端 DropOut 按 `GetRoomType()` 选 `SItemContext[0]` = 15（团队房，经验盒外观）/ 0（通房）。
     """
     n = len(objects)
@@ -776,8 +779,9 @@ def build_notify_create_golds(objects) -> bytes:
         b += (0).to_bytes(2, "little", signed=True)
         b += bytes([0])
         return bytes(b)
-    b += int(objects[0][1]).to_bytes(2, "little", signed=True)   # base x
-    b += int(objects[0][2]).to_bytes(2, "little", signed=True)   # base y
+    _bx, _by = base_px if base_px else (objects[0][1], objects[0][2])
+    b += int(_bx).to_bytes(2, "little", signed=True)   # base x（像素）
+    b += int(_by).to_bytes(2, "little", signed=True)   # base y（像素）
     b += bytes([n & 0xFF])
     for iid, _x, _y in objects:
         b += (int(iid) & 0xFFFF).to_bytes(2, "little")
