@@ -1160,6 +1160,10 @@ class FieldSession:
             self.send_field(succeed)
             # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的；不足时复用首个）
             oid = next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0])
+            if oid in AI_POS:            # 该坑位当前是占位 AI → 真人顶替（用 #2 覆盖）
+                AI_POS.pop(oid, None)
+                AI_DEAD.discard(oid)
+                log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
             team = SLOT_TEAM[oid]
             self.object_id = oid
             self.manor_index = team
@@ -1215,7 +1219,7 @@ class FieldSession:
                     team_id=_s.manor_index + 1,
                     equip_id=int.from_bytes(_c[14:16], "little") if len(_c) >= 16 else 1,
                     player_data=_c))
-            for _o in AI_SLOTS:
+            for _o in sorted(SLOT_TEAM):     # ★占位 AI 补齐**所有**未被真人占用的坑位（避免队伍名单出现空洞 → 客户端卡死）
                 if _o in MATCH.reals:
                     continue
                 _t, _ix = SLOT_TEAM[_o], SLOT_IDX[_o]
