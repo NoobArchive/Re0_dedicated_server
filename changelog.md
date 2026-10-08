@@ -8,6 +8,22 @@
 
 ---
 
+## 2026-10-08 — 修被动技能（World #71 toggle + ctx 补全 5 槽）〔`a3feed5`〕
+
+- **症状**（用户实测）：技能养成界面选了被动后**无法取消**；场上最多只生效 1 个被动。
+- **根因**：
+  1. World `C2W_ALTER_PASSIVE_SKILL(#71)` 只有"加入"分支（`if sid not in slots and len<5: append`）→ 再点已选中的被动毫无变化；
+  2. `playerdb.build_field_contex` 只搬 `CPassiveSkill` 第 1 槽、等级写死 1 → ctx（`+175 i16[5]`/`+185 u8[5]`）只填 1 个。
+- **修**：① `#71` 改 toggle（已选→移除），回写 count+5 槽并回 `PropertyChanged(13)` + `write_field_contex` 即时刷新；
+  ② ctx 生成遍历 5 槽，等级按 id 从 `CDBSkillData(14)` 查（实测存档 `2606584570.bin`：`[103,106,101,104,102]@lv6`）。
+- 备注：用户提供的 `被动.xlsx` 确认了 Magic 语义（4=万分比击杀加成、8=px 拾取范围、14=掉落数、
+  15=(音乐类型,分数类型,万分比)），与 `skilllevel.txt` 实现一致；绑定被动 1001-1012 正式游戏未实装（仅数据）；
+  技能 8-11 / 107 / 110-120 标记"不显示"。
+- [ ] `MUSIC_TYPE` 真实来源：ctx `musicID(+16)=0`（World 未填），客户端选曲未上报 → 暂时只能 `RE0_MUSIC_TYPE` 覆盖。
+- [ ] 待实机：重登后技能界面可取消选择；场上 101（拾取+6格）/104（击杀分+60%）应立即生效，103/106/102 需音乐类型。
+
+---
+
 ## 2026-10-08 — ★Magic 引擎（技能效果，服务端侧）〔`9d2f863`〕
 
 - **数据**：完整解析 `config/skill/skilllevel.txt` → `SKILL_TABLE[(skillID, level)] = {cd, magics[(id,time,p1..p4)]×6}`
