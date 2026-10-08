@@ -8,6 +8,20 @@
 
 ---
 
+## 2026-10-08 — 修：掉落物位置（#8 的 positions 是**格坐标**）〔`54209da`〕
+
+- **症状**：实机能生成掉落物（10:07 / 13:51 两轮实测：DROP→PICK 秒级闭环、计数正确 coins 1..17），
+  但掉落物**出现在地图边缘**而不是尸体周围。
+- **根因**：客户端 `CGameScene::DropOut` 对 positions 数组逐项调 `GetLogicCenterOnPixel(x,y)` =
+  `(x*16+8, y*16+8)`（格 → 逻辑像素）。服务端此前直接传了像素（≈格×16+8）→ 客户端再 ×16 → 溢出地图 → 边缘。
+- **修**：`_spawn_death_drops` 的 `#8` positions 改传**格坐标**；`build_notify_create_golds` 增加
+  `base_px` 参数（飞散起点单独传逻辑像素，不再从 objects[0] 猜）。
+- 备注：同轮确认 `#9` 拾取链全通（拾取计数 `PickUpCoin` + `#23 prop0` 兜底）；网络改 MuMu NAT
+  （`10.0.2.2` ↔ 宿主 `127.0.0.1`），见 `docs/network-setup.md`（用户编写）；
+  `world_server.py` 的 `FIELD_HOST` 默认改 `10.0.2.2`（NAT 定档，用户改）。
+
+---
+
 ## 2026-10-08 — ★死亡掉落 + 服务端拾取（提交 `99d001b`）
 
 ### 实现（`server/field_server.py`）
