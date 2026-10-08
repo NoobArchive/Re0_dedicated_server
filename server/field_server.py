@@ -1274,8 +1274,10 @@ class FieldSession:
                 py = int.from_bytes(body[2:4], "little")   # posY
                 tx = int.from_bytes(body[4:6], "little")   # targetX (logic)
                 ty = int.from_bytes(body[6:8], "little")   # targetY
+                speed = int.from_bytes(body[8:10], "little") if len(body) >= 10 else 0   # this+56（速度）
                 cx, cy = (px // 16) & 0xFF, (py // 16) & 0xFF
                 tcx, tcy = (tx // 16) & 0xFF, (ty // 16) & 0xFF
+                sx, sy = cx, cy
                 # 服务端权威：逐格走，维护领地（trail + 自碰消除）
                 steps = 0
                 while (cx, cy) != (tcx, tcy) and steps < 64:
@@ -1295,14 +1297,19 @@ class FieldSession:
                         self.send_manor_fill(res[1])
                         self.check_ai_kills(res[1])
                         self.broadcast_score()
-                    # 广播给其他人（不含自己：director 不吃 F2C #4，发给自己会瞬移）
-                    self.broadcast(build_notify_player_move_to(self.object_id,
-                                                               from_px=(cx, cy),
-                                                               to_px=(nx, ny)),
-                                   exclude_self=True)
                     cx, cy = nx, ny
                     steps += 1
                 self.last_px = (cx, cy)
+                # ★广播移动给别人（F2C #4）：**按轴向整段发一次**（编码支持一次 N 格）+ 客户端上报速度；
+                #   逐格发会让对方把每格当成一次瞬移 → "朝某个方向瞬移到边缘"
+                if tcx != sx:
+                    self.broadcast(build_notify_player_move_to(self.object_id, from_px=(sx, sy),
+                                                               to_px=(tcx, sy), speed=speed),
+                                   exclude_self=True)
+                if tcy != sy:
+                    self.broadcast(build_notify_player_move_to(self.object_id, from_px=(tcx, sy),
+                                                               to_px=(tcx, tcy), speed=speed),
+                                   exclude_self=True)
             else:
                 log.info("C2F #2 MoveTo short payload=%s", payload.hex())
         elif msg_id == C2F_POS_SYNC:
