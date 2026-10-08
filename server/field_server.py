@@ -192,7 +192,7 @@ TEAM_HALF = 6
 # 坑位表：objectID -> team / 队内序号（1/4=A1/A2、2/5=B1/B2、3/6=C1/C2）
 SLOT_TEAM = {1: 0, 2: 1, 3: 2, 4: 0, 5: 1, 6: 2}
 SLOT_IDX = {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 1}
-REAL_SLOT_ORDER = (1, 2, 3)      # 预留给真人的坑位顺序（其余坑位 = 占位 AI）；1/2/3 = 各队首发
+REAL_SLOT_ORDER = (1, 4, 2, 5, 3, 6)   # 真人优先占坑：先同队 A1/A2，再 B、C（两人=队友 A1/A2）
 AI_SLOTS = (4, 5, 6)             # 未被 REAL_SLOT_ORDER 占用、放占位 AI 的坑位
 
 
@@ -246,6 +246,26 @@ def ctx_name(ctx: bytes) -> str:
         return ctx[195:217].split(b"\x00", 1)[0].decode("utf-8", "replace") or "Painter"
     except Exception:  # noqa: BLE001
         return "Painter"
+
+
+def broadcast_score():
+    """排行榜（Match 级唯一权威：一次算 3 队并发给所有会话，避免各会话各发一份互相覆盖）。"""
+    entries = []
+    for i in range(len(TEAM_SPAWNS)):
+        sess = next((s for o, s in MATCH.reals.items()
+                     if SLOT_TEAM.get(o) == i and s.joined and not s.finished), None)
+        if sess is not None:
+            area = territory_score(i) or (getattr(sess, "client_stru", None) or {}).get("area") or 0
+            area += area * sess.magic_score_bonus(1) // 10000
+            combo = sess.combo_score + sess.combo_score * sess.magic_score_bonus(2) // 10000
+            sc = area + sess.kill_score + combo
+        else:
+            dead = all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i]) if i < len(TEAM_MEMBER_OIDS) else False
+            sc = 0 if dead else territory_score(i)
+        entries.append((i + 1, sc))
+    for s in list(SESSIONS.values()):
+        if s.joined:
+            s.send_field(build_notify_sys_score(entries, director_id=s.object_id))
 
 
 def territory_score(manor_index: int) -> int:
@@ -1027,22 +1047,7 @@ class FieldSession:
         return out
 
     def broadcast_score(self):
-        """排行榜：己方用**客户端上报的真实分数**，AI 队伍用服务端领土（出局则 0）。"""
-        entries = []
-        for i in range(len(TEAM_SPAWNS)):
-            if i == self.manor_index:
-                area = territory_score(self.manor_index) or (getattr(self, "client_stru", None) or {}).get("area") or 0
-                # Magic 5/15/…（领地分）、6/…（节奏分）万分比加成
-                area += area * self.magic_score_bonus(1) // 10000
-                combo = self.combo_score + self.combo_score * self.magic_score_bonus(2) // 10000
-                sc = area + self.kill_score + combo
-            else:
-                # 队伍分数：只有"全队成员都死"才归 0（单个队员死了不归 0；幽灵领地也不再清零）
-                dead = all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i]) if i < len(TEAM_MEMBER_OIDS) else False
-                sc = 0 if dead else territory_score(i)
-            entries.append((i + 1, sc))
-        self.broadcast(build_notify_sys_score(entries, director_id=self.object_id),
-                       exclude_self=False)
+        broadcast_score()   # Match 级权威（模块函数；避免各会话各发一份互相覆盖）
 
     def _output(self, seg: bytes):
         n = len(seg)
