@@ -8,6 +8,31 @@
 
 ---
 
+## 2026-10-08 — 第7轮：★Match 级灭队/出局/结算（统一权威）+ 根修"A1 假人夺舍" + 水晶最近者仲裁〔`78c43c9`〕
+
+- **★出局/胜负不再 per-session**（原 `Session.teams_out` 只在"上报击杀的那个会话"里记 → 两真人各灭一队却永远凑不齐"全灭"，
+  实测"全歼只结算一方 / 另一方两队成员重生且无领地 / 只能等 300s 时间到"）。现在：
+  - `MATCH.teams_out` + `eval_teams_out()`（**唯一权威**）：某队**全员同时处于死亡/重生 CD** → 出局（只判一次）；
+  - 出局 → 向**所有**会话广播 `#16`（Lua `wndOutInfo` 横幅，见 `PrtShellField2Client.lua`）；
+  - **只剩一队存活 → 给所有会话结算**（完胜/失败各自 `self_out`）；
+  - 己方出局且场上已无其他真人存活 → **立即失败结算**（不再空等 AI 互殴到时间到）；
+  - 判定同时挂到 AI 击杀（`@ENEMYOUT`）与真人死亡（`@SELFOUT`）；主循环**出局队不再重生**（真人/AI）。
+- **★根修"真人死后被 A1 假人夺舍"**：另一个客户端收到 `#3` 后其 `OnDie` 也会对**真人**发 `@ENEMYOUT <oid>`
+  （客户端对任何非本机死亡都发）→ 服务端原样当 AI 击杀 → 3 秒后主循环在真人坑位重生占位 AI，且误记击杀/掉落。修复三层：
+  - `on_enemy_killed`：`oid in MATCH.reals`（真人坑位）与非法 oid **直接忽略**；
+  - 主循环 AI 重生前再查 `oid in MATCH.reals` → 不重生假人；
+  - 真人顶替占位 AI 时清 `MATCH.ai_dead_until`（防旧死亡记录触发假重生）。
+- **己方成员死亡**（含占位 AI）：只登记死亡（供出局判定），**不记击杀、不掉落**。
+- **★水晶拾取改 Match 级仲裁**（`check_exp_pickups()` + `exp_unit_claim()`）：同队两人领地共享，
+  原按会话迭代顺序"先到先得" → 一人全抢；现按**距离最近**归属（近身优先；圈地覆盖次之；同距取 oid 小）。
+- 小修：结算 `self_out` 挪位原来写死 `order.remove(0)`（非 A 队会挪错队）→ 改 `self.manor_index`；
+  `broadcast_score` 出局队显 0 用 `MATCH.teams_out`；Magic18 条件改 `MATCH.teams_out`；
+  清理死代码 `Session.teams_out` / `Session.dead_until` / `_respawn_ai`。
+- 验证：`C:\Users\Mizukoud\AppData\Local\Temp\opencode\smoke_field7.py` 6 组用例全过
+  （全歼双结算 / 出局即失败结算 / 混合出局判定 / 真人坑位 ENEMYOUT 忽略 / 水晶仲裁 / 己方 AI 不记击杀）。
+
+---
+
 ## 2026-10-08 — 收尾：多端修复补遗 + 代码审查/TODO 汇总〔`27691dc` `2f54bd2`〕
 
 - 修复：① **死亡期间不再拾取**（否则尸体会吃掉自己掉的宝石）；② **对局倒计时改 Match 级统一**
