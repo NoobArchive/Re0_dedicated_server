@@ -209,6 +209,7 @@ class Match:
         self.drop_id_next = [DROP_ID_BASE]
         self.exp_units: dict[int, tuple[int, int]] = {}
         self.reals: dict[int, "FieldSession"] = {}   # objectID -> 真人会话
+        self.teams_out: set[int] = set()             # ★Match 级出局队伍（唯一权威；2026-10-08 第7轮）
         self.started = False
         self.join_ms = 0
 
@@ -233,6 +234,7 @@ def territory_reset():
     DROP_ID_NEXT[0] = DROP_ID_BASE
     MATCH.exp_units.clear()
     MATCH.reals.clear()
+    MATCH.teams_out.clear()
     MATCH.started = True
     MATCH.join_ms = now_ms()
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
@@ -263,12 +265,82 @@ def broadcast_score():
             combo = sess.combo_score + sess.combo_score * sess.magic_score_bonus(2) // 10000
             sc = area + sess.kill_score + combo
         else:
-            dead = all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i]) if i < len(TEAM_MEMBER_OIDS) else False
+            dead = (i in MATCH.teams_out) or all(m in AI_DEAD for m in TEAM_MEMBER_OIDS[i])
             sc = 0 if dead else territory_score(i)
         entries.append((i + 1, sc))
     for s in list(SESSIONS.values()):
         if s.joined:
             s.send_field(build_notify_sys_score(entries, director_id=s.manor_index + 1))
+
+
+def _member_dead(oid: int) -> bool:
+    """Match 级：某坑位成员当前是否处于死亡状态（真人优先——坑位被真人占用时只看该会话）。"""
+    s = MATCH.reals.get(oid)
+    if s is not None:
+        return bool(s.dead)
+    return oid in MATCH.ai_dead_until
+
+
+def eval_teams_out():
+    """Match 级出局判定（唯一权威，2026-10-08 第7轮；替换原 per-session teams_out）。
+
+    规则（用户确认）：某队**全员同时处于死亡/重生 CD** → 该队出局（只判一次）。
+    - 出局 → 向所有会话广播 F2C #16（Lua: wndOutInfo「出局」横幅）；
+    - 只剩一队存活 → 给**所有**会话结算（完胜/失败按各自 self_out）；
+    - 己方出局且场上已无其他真人存活 → 立即给该真人结算（否则要空等 AI 互殴到时间到）。
+    返回本次新出局的队伍列表。
+    """
+    newly = []
+    for team, members in enumerate(TEAM_MEMBER_OIDS):
+        if team in MATCH.teams_out:
+            continue
+        if all(_member_dead(m) for m in members):
+            MATCH.teams_out.add(team)
+            newly.append(team)
+    for team in newly:
+        color = TEAM_COLORS[team] if team < len(TEAM_COLORS) else 0
+        log.info("TEAM OUT team=%d color=%d (Match-level, teams_out=%s)",
+                 team, color, sorted(MATCH.teams_out))
+        msg = build_notify_team_out(color)
+        for s in list(SESSIONS.values()):
+            if s.joined and not s.finished:
+                s.send_field(msg)
+    if newly:
+        alive = [t for t in range(len(TEAM_MEMBER_OIDS)) if t not in MATCH.teams_out]
+        for s in list(SESSIONS.values()):
+            if not s.joined or s.finished:
+                continue
+            if len(alive) <= 1:
+                s._finish_match(2, self_out=(s.manor_index in MATCH.teams_out))
+            elif s.manor_index in MATCH.teams_out:
+                others = any(rs.joined and not rs.finished and rs.manor_index not in MATCH.teams_out
+                             for rs in MATCH.reals.values() if rs is not s)
+                if not others:
+                    s._finish_match(2, self_out=True)
+    return newly
+
+
+def check_exp_pickups():
+    """经验水晶拾取仲裁（Match 级，2026-10-08 第7轮）：每格只归**距离最近**的可拾取会话。
+
+    动机：同队两人**领地共享** → "圈地覆盖"判定会同真；原来按会话迭代顺序谁先谁得
+    → 实测"某个真人把圈地水晶全抢走"。改为统一仲裁：近者优先，同距取 objectID 小者。
+    """
+    if not MATCH.exp_units:
+        return
+    for uid, (cx, cy) in list(MATCH.exp_units.items()):
+        best, best_p = None, None
+        for s in SESSIONS.values():
+            if not (s.joined and not s.finished):
+                continue
+            p = s.exp_unit_claim(cx, cy)
+            if p is None:
+                continue
+            if best_p is None or p < best_p or (p == best_p and s.object_id < best.object_id):
+                best, best_p = s, p
+        if best is not None:
+            del MATCH.exp_units[uid]
+            best.take_exp_unit(uid, cx, cy)
 
 
 def territory_score(manor_index: int) -> int:
@@ -510,8 +582,6 @@ class FieldSession:
         self._ctx = b""                 # 本局 SPlayerContex（跨会话广播 #2 时给其他人用）
         self.dead = False               # 本机是否处于死亡/等待重生
         self.respawn_at = 0             # 重生时刻 now_ms()
-        self.dead_until = {}            # 敌方 AI 死亡→重生时刻 {oid: now_ms}
-        self.teams_out = set()          # 已出局的队伍索引
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.finish_deadline = None     # 结算预约时刻（None=未预约；到点由主循环 _finish_commit）
         self.join_ms = now_ms()
@@ -646,15 +716,26 @@ class FieldSession:
         return (sx, sy)
 
     def on_enemy_killed(self, oid: int):
-        """敌方成员被击杀：记明细/计分；仅当"该队全员同时死亡"时才判该队出局（并发 #16 横幅）。
+        """敌方成员（AI）被击杀：记明细/计分 + Match 级去重；出局判定交给 `eval_teams_out()`。
 
-        ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 必须 **Match 级去重**，
-        只认**第一次**上报（否则两边都把同一 AI 记成"自己击杀"）。
+        ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 只认**第一次**上报
+        （否则两边都把同一 AI 记成"自己击杀"）。
+        ★★真人坑位：真人死亡由**本人**的 `@SELFOUT` 负责；其他客户端看到 `#3` 后也会回调 `OnDie`
+        发 `@ENEMYOUT <真人oid>`（历史坑：曾导致 3 秒后服务端在真人坑位重生假人"A1 夺舍"+误记击杀）。
         """
+        if oid not in SLOT_TEAM:
+            return                                  # 非法/未知对象ID（保底）
+        if oid in MATCH.reals:
+            return                                  # 真人坑位：由本人 @SELFOUT 上报，勿当 AI
         if oid in MATCH.ai_dead_until:
             return                                  # 同一 AI 的死亡已被（别人）上报过
         MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
+        if SLOT_TEAM.get(oid) == self.manor_index:
+            # 己方成员死亡（客户端对**任何**非本机死亡都发 @ENEMYOUT）→ 只登记死亡（供出局判定），不记击杀/掉落
+            log.info("conv=%08x ENEMYOUT oid=%d 己方成员死亡 → 只登记不记击杀", self.conv, oid)
+            eval_teams_out()
+            return
         self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
         self.kill_count = sum(self.battle_kills.values())
         # Magic 4/16（击杀分加成，万分比）——复刻 CPlayer::KilledByPlayer 里 prop19 的用法
@@ -665,16 +746,7 @@ class FieldSession:
         self.send_field(build_notify_property_change(16, self.kill_score))
         log.info("conv=%08x ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
                  self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
-        enemies = [t for t in range(len(TEAM_SPAWNS)) if t != self.manor_index]
-        for team, members in enumerate(TEAM_MEMBER_OIDS):
-            if oid in members and all(m in MATCH.ai_dead_until for m in members):
-                if team in enemies and team not in self.teams_out:
-                    self.teams_out.add(team)
-                    color = TEAM_COLORS[team] if team < len(TEAM_COLORS) else 0
-                    log.info("conv=%08x TEAM OUT team=%d color=%d", self.conv, team, color)
-                    self.send_field(build_notify_team_out(color))
-                    if all(t in self.teams_out for t in enemies) and not self.finished:
-                        self._finish_match(2)       # 敌方全灭 → 完胜
+        eval_teams_out()                            # Match 级出局/胜负判定
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
         """击杀敌人 → 在尸体处掉落 dropitemmin..max 个道具（F2C #8 CreateGolds，2026-10-08）。
@@ -715,20 +787,6 @@ class FieldSession:
         log.info("conv=%08x DROP x%d @%s oid=%d ids=%s", self.conv, len(items), base, oid,
                  [i for i, _, _ in items])
 
-    def _respawn_ai(self, oid: int):
-        for team, members in enumerate(TEAM_MEMBER_OIDS):
-            if oid in members:
-                if team in self.teams_out:          # 该队已出局 → 不再重生
-                    return
-                idx = list(members).index(oid)
-                sx, sy = self._safe_spawn(team)
-                AI_POS[oid] = (sx, sy)
-                self.send_field(build_notify_player_create(
-                    object_id=oid, pos=(sx, sy),
-                    name=TEAM_NAMES[team][idx], account_id=0, team_id=team + 1, equip_id=2 + team))
-                log.info("conv=%08x RESPAWN AI oid=%d (team=%d) at (%d,%d)", self.conv, oid, team, sx, sy)
-                return
-
     def respawn(self):
         """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
         self.dead = False
@@ -747,35 +805,31 @@ class FieldSession:
         self.send_field(build_notify_cooldown_done(self.skill_id))
         log.info("conv=%08x RESPAWN oid=%d at %s", self.conv, self.object_id, self.last_px)
 
-    def check_exp_pickup(self):
-        """经验水晶拾取：(a) 玩家距 ≤PickExpRange 格，或 (b) 水晶所在格已被自己领地覆盖
-        （圈地吃水晶）→ 发 #26 并加经验。"""
-        if self.dead:                   # ★死亡/等待重生期间不拾取（否则尸体会吃掉自己掉的宝石）
-            return
-        if now_ms() - getattr(self, "_exp_chk_log", 0) > 5000:
-            self._exp_chk_log = now_ms()
-            log.info("conv=%08x exp-chk px=%s nearest=%s units=%d exp=%d", self.conv, self.last_px,
-                     min((max(abs(cx - self.last_px[0]), abs(cy - self.last_px[1]))
-                          for cx, cy in MATCH.exp_units.values()), default=-1),
-                     len(MATCH.exp_units), self.exp)
-        if not MATCH.exp_units:
-            return
+    def exp_unit_claim(self, cx: int, cy: int):
+        """本会话对某水晶格的**抢夺优先级**（Match 级仲裁用，2026-10-08 第7轮）：越小越优先，None=不可拿。
+
+        - 距离 ≤ `PICK_EXP_RANGE` 格 → 返回距离（近者优先）；
+        - 否则若该格被己方领地覆盖（圈地吃水晶）→ 返回 1000+距离（"覆盖"次优先于"近身"）；
+        - 死亡/等重生中不可拿（否则尸体会吃掉自己掉的宝石）。
+        """
+        if self.dead:
+            return None
         px, py = self.last_px
-
-        def _mine(cx, cy):
-            # 方案C 后领地由客户端**精确上报**，无需再防"幽灵长条"：水晶格被己方领地覆盖即可
-            if not (0 <= cx < MANOR_W and 0 <= cy < MANOR_H):
-                return False
+        d = max(abs(cx - px), abs(cy - py))
+        if d <= PICK_EXP_RANGE:
+            return d
+        if 0 <= cx < MANOR_W and 0 <= cy < MANOR_H:
             v = TERRITORY[cy * MANOR_W + cx]
-            return v != 0xFF and (v >> 4) == self.manor_index
+            if v != 0xFF and (v >> 4) == self.manor_index:
+                return 1000 + d
+        return None
 
-        for uid in [u for u, (cx, cy) in MATCH.exp_units.items()
-                    if (abs(cx - px) <= PICK_EXP_RANGE and abs(cy - py) <= PICK_EXP_RANGE)
-                    or _mine(cx, cy)]:
-            del MATCH.exp_units[uid]
-            log.info("conv=%08x PICK exp unit id=%d -> exp %d (+%d)", self.conv, uid, self.exp + EXP_MANOR_GAIN, EXP_MANOR_GAIN)
-            self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
-            self.gain_exp(EXP_MANOR_GAIN)
+    def take_exp_unit(self, uid: int, cx: int, cy: int):
+        """实际拾取（由 `check_exp_pickups()` 仲裁后调用）：F2C #26 + 加经验。"""
+        self.send_field(build_notify_collide_exp_unit(uid, self.object_id))
+        self.gain_exp(EXP_MANOR_GAIN)
+        log.info("conv=%08x PICK exp unit id=%d @(%d,%d) -> exp %d (+%d)", self.conv, uid, cx, cy,
+                 self.exp, EXP_MANOR_GAIN)
 
     def check_drop_pickup(self):
         """掉落物拾取（服务端判定，5Hz；2026-10-08）：
@@ -854,7 +908,7 @@ class FieldSession:
                 total += p3
             elif mid == 17 and p2 == kind and self.max_combo >= p1:
                 total += p3
-            elif mid == 18 and p2 == kind and self.teams_out:
+            elif mid == 18 and p2 == kind and MATCH.teams_out:
                 total += p3
         return total
 
@@ -909,8 +963,6 @@ class FieldSession:
         self.level = 1
         self.dead = False
         self.respawn_at = 0
-        self.dead_until = {}
-        self.teams_out = set()
         self.manor_report_batches = 0
         self.manor_report_cells = 0
         self.finish_deadline = None
@@ -983,8 +1035,8 @@ class FieldSession:
         # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
         order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
         if self_out:
-            order.remove(0)
-            order.append(0)          # 己方出局 → 挪到最后，客户端才显示失败类标题
+            order.remove(self.manor_index)
+            order.append(self.manor_index)   # 己方出局 → 挪到最后（原来写死 0：非 A 队会挪错）
         my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
         data = {"settlementType": settlement_type, "teamRank": my_rank, "playerRank": 0,
@@ -1177,15 +1229,18 @@ class FieldSession:
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
-            # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的；不足时复用首个）
+            # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的**未出局**队伍；不足时复用首个）
             _reuse = next((o for o, s in MATCH.reals.items()
                            if s is not self and s.account == account), None)
-            oid = _reuse or next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0])
+            oid = _reuse or next((o for o in REAL_SLOT_ORDER
+                                  if o not in MATCH.reals and SLOT_TEAM[o] not in MATCH.teams_out),
+                                 next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0]))
             if _reuse:
                 log.info("conv=%08x account=%d 重连 → 复用坑位 %d", self.conv, account, _reuse)
-            elif oid in AI_POS:          # 该坑位当前是占位 AI → 真人顶替（用 #2 覆盖）
+            elif oid in AI_POS or oid in MATCH.ai_dead_until:   # 占位 AI（可能正处死亡 CD）→ 真人顶替
                 AI_POS.pop(oid, None)
                 AI_DEAD.discard(oid)
+                MATCH.ai_dead_until.pop(oid, None)              # ★防"真人坑位被假人重生夺舍"
                 log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
             team = SLOT_TEAM[oid]
             self.object_id = oid
@@ -1415,7 +1470,7 @@ class FieldSession:
             import re
             if b"@SELFOUT" in payload:
                 # 方案B + **重生 B**：本机死亡 ≠ 队伍出局 —— 进入重生 CD（constant.txt Rebirth=3000ms），
-                # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（暂仅在敌方全灭=完胜时结算）。
+                # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（Match 级 `eval_teams_out()`）。
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
                 # killer 用哨兵 0xFF：查不到该角色 → killer 为空但仍走 `KilledByPlayer + Die`（**有死亡动画**）；
@@ -1424,6 +1479,7 @@ class FieldSession:
                 self._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)   # 真人死亡也掉宝石
                 log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (#3 sent, drops spawned)",
                          self.conv, REBIRTH_MS)
+                eval_teams_out()                # ★真人死亡也要触发出局判定（3 秒内全队死亡 → 出局）
             elif b"@ENEMYOUT" in payload:
                 mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
                 oid = int(mm.group(1)) if mm else 0
@@ -1527,12 +1583,12 @@ def main():
         for sess in list(SESSIONS.values()):
             if sess.joined and not sess.finished and sess.finish_deadline is not None and now >= sess.finish_deadline:
                 sess._finish_commit()
-        # 经验水晶拾取检测（~5Hz）
+        # 水晶/掉落拾取检测（~5Hz）：水晶走 Match 级仲裁（同队两人按"最近者"归属，2026-10-08 第7轮）
         if now - last_exp_chk >= 200:
             last_exp_chk = now
+            check_exp_pickups()
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
-                    s.check_exp_pickup()
                     s.check_drop_pickup()
         # KCP 状态巡检（诊断"服务端→客户端卡住"）：snd_una==snd_nxt=全部已 ACK；sndbuf/sndq=滞留；
         # rmtwnd=客户端窗口（0=客户端队列满不消费）；rcvq=服务端待消费。
@@ -1553,15 +1609,24 @@ def main():
                     if s.joined and not s.finished:
                         s._finish_match(0)
             for s in list(SESSIONS.values()):
-                # 重生倒计时到点 → 复活
+                # 重生倒计时到点 → 复活（★出局队不复活）
                 if s.joined and not s.finished and s.dead and now >= s.respawn_at:
-                    s.respawn()
-                # 敌方 AI 重生（3s；Match 级 → 向所有会话广播 #2）
+                    if s.manor_index in MATCH.teams_out:
+                        s.respawn_at = now + 3_600_000      # 出局 → 实质上不再重生（防每秒刷日志）
+                        log.info("conv=%08x respawn skipped: team=%d out", s.conv, s.manor_index)
+                    else:
+                        s.respawn()
+                # AI 重生（3s；Match 级 → 向所有会话广播 #2）
                 for _oid in [o for o, t in MATCH.ai_dead_until.items() if now >= t]:
                     del MATCH.ai_dead_until[_oid]
                     AI_DEAD.discard(_oid)
+                    if _oid in MATCH.reals:
+                        continue                # ★坑位已被真人占用 → 不重生假人（防"假人夺舍"）
                     for _team, _members in enumerate(TEAM_MEMBER_OIDS):
                         if _oid in _members:
+                            if _team in MATCH.teams_out:
+                                log.info("AI respawn skipped: oid=%d team=%d out", _oid, _team)
+                                break
                             _sx, _sy = TEAM_SPAWNS[_team]
                             AI_POS[_oid] = (_sx, _sy)
                             _m = build_notify_player_create(
