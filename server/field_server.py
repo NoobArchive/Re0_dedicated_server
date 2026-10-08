@@ -318,6 +318,15 @@ def eval_teams_out():
         for s in list(SESSIONS.values()):
             if s.joined and not s.finished:
                 s.send_field(msg)
+        # ★出局队不再重生 → 把其 **AI 成员的"尸体"也销毁**（否则客户端会一直画着"活着的"敌人，
+        #   用户实测：铁头灭队后另一客户端看那片区域，AI 好像还活着）。
+        for _m in (TEAM_MEMBER_OIDS[team] if team < len(TEAM_MEMBER_OIDS) else ()):
+            if _m in MATCH.reals:
+                continue                                   # 真人坑位不销毁（有自己的死亡流程）
+            _dm = build_notify_player_destroy(_m, 0)
+            for s in list(SESSIONS.values()):
+                if s.joined and not s.finished:
+                    s.send_field(_dm)
     if newly:
         alive = [t for t in range(len(TEAM_MEMBER_OIDS)) if t not in MATCH.teams_out]
         for s in list(SESSIONS.values()):
@@ -853,8 +862,11 @@ class FieldSession:
                 _creditor = _ks
         MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
-        # ★AI 死亡广播（除 skip 外；killer=0 → 销毁分支，清幽灵+轨迹）
-        _destroy = build_notify_player_destroy(oid, 0)
+        # ★AI 死亡广播（除 skip 外）：
+        #   服务端主动判死（skip=None，如铁头）→ 带 killer 走 **Die 分支（有死亡动画 + 击杀横幅）**；
+        #   客户端上报（skip=上报者，它已本地判死）→ 用 killer=0 的 **destroy 分支**（清幽灵；避开"二次死亡"崩溃）。
+        _killer_id = killer_oid if skip is None else 0
+        _destroy = build_notify_player_destroy(oid, _killer_id)
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished and _s is not skip:
                 _s.send_field(_destroy)
