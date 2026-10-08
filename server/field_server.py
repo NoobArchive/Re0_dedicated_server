@@ -799,7 +799,7 @@ class FieldSession:
         """重生点：复刻 `Teambattlerebornsaferange`（本队领地 → 空格 → 原始出生点）。"""
         return _safe_spawn_cell(team)
 
-    def on_enemy_killed(self, oid: int, killer_oid: int = 0):
+    def on_enemy_killed(self, oid: int, killer_oid: int = 0, skip=None):
         """敌方成员（AI）被击杀：记明细/计分 + Match 级去重；出局判定交给 `eval_teams_out()`。
 
         ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 只认**第一次**上报。
@@ -807,6 +807,10 @@ class FieldSession:
         发 `@ENEMYOUT <真人oid>`（历史坑：曾导致 3 秒后服务端在真人坑位重生假人"A1 夺舍"+误记击杀）。
         ★击杀归属（第 7 轮）：`killer_oid` = 客户端 `OnDie(Killer)` 带来的真实击杀者——
         若为另一名真人会话 → 记分/掉落归**击杀者**；否则记给上报者（兼容旧客户端）。
+        ★AI 死亡广播（第 7 轮·续）：AI 死亡原本**不广播** → 其他客户端仍画着"幽灵 AI"（打不死的根源之一，
+        用户实测 B1/B2 出局后画面仍在）。现在向**除 `skip` 外**的所有会话补发 `#3(oid, 0)`
+        （`killer=0` → DestroyPlayer+RemovePlayer：销毁幽灵并清轨迹线；**不用 Die 分支**以避开老坑"二次死亡崩溃"）。
+        `skip` 由 `@ENEMYOUT` 上报路径传入（=已本地判死该 AI 的客户端，避免重复销毁）；服务端主动判死（铁头）时 skip=None。
         """
         if oid not in SLOT_TEAM:
             return                                  # 非法/未知对象ID（保底）
@@ -835,6 +839,11 @@ class FieldSession:
                 _creditor = _ks
         MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
+        # ★AI 死亡广播（除 skip 外；killer=0 → 销毁分支，清幽灵+轨迹）
+        _destroy = build_notify_player_destroy(oid, 0)
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished and _s is not skip:
+                _s.send_field(_destroy)
         if SLOT_TEAM.get(oid) == _creditor.manor_index:
             # 己方成员死亡（客户端对**任何**非本机死亡都发 @ENEMYOUT）→ 只登记死亡（供出局判定），不记击杀/掉落
             log.info("conv=%08x ENEMYOUT oid=%d 己方成员死亡 → 只登记不记击杀", self.conv, oid)
@@ -1705,7 +1714,7 @@ class FieldSession:
                 oid = int(mm.group(1)) if mm else 0
                 koid = int(mm.group(2)) if (mm and mm.group(2)) else 0
                 if oid:
-                    self.on_enemy_killed(oid, koid)
+                    self.on_enemy_killed(oid, koid, skip=self)   # skip=上报者（它已本地判死）
             elif b"@SCORE" in payload:
                 # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
                 # 两套数据一次带回：
