@@ -730,13 +730,14 @@ class FieldSession:
                             return (x, y)
         return (sx, sy)
 
-    def on_enemy_killed(self, oid: int):
+    def on_enemy_killed(self, oid: int, killer_oid: int = 0):
         """敌方成员（AI）被击杀：记明细/计分 + Match 级去重；出局判定交给 `eval_teams_out()`。
 
-        ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 只认**第一次**上报
-        （否则两边都把同一 AI 记成"自己击杀"）。
+        ★多客户端：每个客户端都会**本地**杀 AI 并各自上报 `@ENEMYOUT` → 只认**第一次**上报。
         ★★真人坑位：真人死亡由**本人**的 `@SELFOUT` 负责；其他客户端看到 `#3` 后也会回调 `OnDie`
         发 `@ENEMYOUT <真人oid>`（历史坑：曾导致 3 秒后服务端在真人坑位重生假人"A1 夺舍"+误记击杀）。
+        ★击杀归属（第 7 轮）：`killer_oid` = 客户端 `OnDie(Killer)` 带来的真实击杀者——
+        若为另一名真人会话 → 记分/掉落归**击杀者**；否则记给上报者（兼容旧客户端）。
         """
         if oid not in SLOT_TEAM:
             return                                  # 非法/未知对象ID（保底）
@@ -744,23 +745,29 @@ class FieldSession:
             return                                  # 真人坑位：由本人 @SELFOUT 上报，勿当 AI
         if oid in MATCH.ai_dead_until:
             return                                  # 同一 AI 的死亡已被（别人）上报过
+        # ★归属：优先客户端上报的真人 killer，否则上报者本人
+        _creditor = self
+        if killer_oid and killer_oid != self.object_id:
+            _ks = MATCH.reals.get(killer_oid)
+            if _ks is not None and _ks.joined and not _ks.finished:
+                _creditor = _ks
         MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
-        if SLOT_TEAM.get(oid) == self.manor_index:
+        if SLOT_TEAM.get(oid) == _creditor.manor_index:
             # 己方成员死亡（客户端对**任何**非本机死亡都发 @ENEMYOUT）→ 只登记死亡（供出局判定），不记击杀/掉落
             log.info("conv=%08x ENEMYOUT oid=%d 己方成员死亡 → 只登记不记击杀", self.conv, oid)
             eval_teams_out()
             return
-        self.battle_kills[oid] = self.battle_kills.get(oid, 0) + 1
-        self.kill_count = sum(self.battle_kills.values())
+        _creditor.battle_kills[oid] = _creditor.battle_kills.get(oid, 0) + 1
+        _creditor.kill_count = sum(_creditor.battle_kills.values())
         # Magic 4/16（击杀分加成，万分比）——复刻 CPlayer::KilledByPlayer 里 prop19 的用法
-        _kb = self.magic_score_bonus(0)
-        self.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
-        self._spawn_death_drops(oid)                # 死亡掉落（#8；按死者等级）
-        self.send_field(build_notify_property_change(1, self.kill_count))
-        self.send_field(build_notify_property_change(16, self.kill_score))
-        log.info("conv=%08x ENEMYOUT oid=%d kills=%d killScore=%d dead=%s",
-                 self.conv, oid, self.kill_count, self.kill_score, sorted(AI_DEAD))
+        _kb = _creditor.magic_score_bonus(0)
+        _creditor.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
+        _creditor._spawn_death_drops(oid)           # 死亡掉落（#8；按死者等级；Magic14 用击杀者的）
+        _creditor.send_field(build_notify_property_change(1, _creditor.kill_count))
+        _creditor.send_field(build_notify_property_change(16, _creditor.kill_score))
+        log.info("conv=%08x ENEMYOUT oid=%d by=%d kills=%d killScore=%d dead=%s",
+                 self.conv, oid, _creditor.object_id, _creditor.kill_count, _creditor.kill_score, sorted(AI_DEAD))
         eval_teams_out()                            # Match 级出局/胜负判定
 
     def _spawn_death_drops(self, oid: int, base=None, level: int = 1):
@@ -1056,8 +1063,13 @@ class FieldSession:
                 "killer_account": self.account, "deader_account": 0,
                 "killer_object": self.object_id, "deader_object": _oid,
             })
-        # 每队 2 个坑位（1/4、2/5、3/6）——两个真人都按坑位填真实数据
+        # 每队 2 个坑位（1/4、2/5、3/6）——两个真人都按坑位填真实数据；
+        # ★成员按贡献（个人分）降序：结算页「队伍排名 → 成员排名」按贡献排（用户实测要求）
         teams = [[_slot_data(i + 1), _slot_data(i + 4)] for i in range(len(TEAM_SPAWNS))]
+        for _tt in teams:
+            _tt.sort(key=lambda _m: _m["all_score"], reverse=True)
+        _my_member_ix = next((ix for ix, _m in enumerate(teams[self.manor_index])
+                              if _m["object_id"] == self.object_id), SLOT_IDX.get(self.object_id, 0))
         # 名次：队伍分 = 成员分之和（与客户端排行榜同口径）降序重排；
         # 注意 teamRank/playerRank 是**索引**（客户端内部各自 +1 后取表 m_tblSettlementTeam[team][player]）。
         team_totals = [sum(m["all_score"] for m in t) for t in teams]
@@ -1068,7 +1080,7 @@ class FieldSession:
         my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
         data = {"settlementType": settlement_type, "teamRank": my_rank,
-                "playerRank": SLOT_IDX.get(self.object_id, 0),   # ★本机队内坑位序号（0/1）
+                "playerRank": _my_member_ix,   # ★本机在（按贡献排序后的）成员数组内的位置（0/1）
                 "runTime": int((now_ms() - (MATCH.join_ms or self.join_ms)) // 1000) & 0xFFFFFFFF,
                 "allScore": my_all,
                 "areaScore": my_area,
@@ -1513,20 +1525,42 @@ class FieldSession:
             if b"@SELFOUT" in payload:
                 # 方案B + **重生 B**：本机死亡 ≠ 队伍出局 —— 进入重生 CD（constant.txt Rebirth=3000ms），
                 # 到点由服务端复活（重发 #2 + #11 + #20）。只有"全队同时死亡"才判出局（Match 级 `eval_teams_out()`）。
+                # ★击杀归属（第 7 轮）：`@SELFOUT <killerOid>`（旧客户端无参数 → killer=0=无击杀者）
+                _km = re.search(rb"@SELFOUT\s+(\d+)", payload)
+                killer_oid = int(_km.group(1)) if _km else 0
+                killer = None
+                if killer_oid and killer_oid != self.object_id:
+                    killer = MATCH.reals.get(killer_oid)
+                    if killer is not None and (killer.finished or not killer.joined):
+                        killer = None
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
-                # killer 用哨兵 0xFF：查不到该角色 → killer 为空但仍走 `KilledByPlayer + Die`（**有死亡动画**）；
-                #   killer=0 则是"直接销毁"分支（无动画）。
-                self.broadcast(build_notify_player_destroy(self.object_id, 0xFF), exclude_self=True)
-                self._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)   # 真人死亡也掉宝石
-                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (#3 sent, drops spawned)",
-                         self.conv, REBIRTH_MS)
+                # #3：有真人击杀者 → 传其 oid（对方客户端横幅/死亡动画与真人击杀一致）；
+                #     否则哨兵 0xFF（查不到该角色 → 仍走 KilledByPlayer+Die，**有死亡动画**；0 = 直接销毁无动画）
+                self.broadcast(build_notify_player_destroy(self.object_id, killer_oid if killer else 0xFF),
+                               exclude_self=True)
+                if killer is not None:
+                    # ★击杀者记分（口径同 on_enemy_killed）；掉落按**击杀者**的 Magic14
+                    killer.battle_kills[self.object_id] = killer.battle_kills.get(self.object_id, 0) + 1
+                    killer.kill_count = sum(killer.battle_kills.values())
+                    _kb = killer.magic_score_bonus(0)
+                    killer.kill_score += KILL_PRIZE + KILL_PRIZE * _kb // 10000
+                    killer.send_field(build_notify_property_change(1, killer.kill_count))
+                    killer.send_field(build_notify_property_change(16, killer.kill_score))
+                    killer._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)
+                    log.info("conv=%08x SELFOUT killed BY oid=%d (killer kills=%d killScore=%d)",
+                             self.conv, killer_oid, killer.kill_count, killer.kill_score)
+                else:
+                    self._spawn_death_drops(self.object_id, base=self.last_px, level=self.level)   # 无击杀者（自杀等）
+                log.info("conv=%08x C2F #7 SELFOUT -> died, respawn in %dms (killer=%s, #3 sent)",
+                         self.conv, REBIRTH_MS, killer_oid if killer else "none")
                 eval_teams_out()                # ★真人死亡也要触发出局判定（3 秒内全队死亡 → 出局）
             elif b"@ENEMYOUT" in payload:
-                mm = re.search(rb"@ENEMYOUT\s+(\d+)", payload)
+                mm = re.search(rb"@ENEMYOUT\s+(\d+)(?:\s+(\d+))?", payload)
                 oid = int(mm.group(1)) if mm else 0
+                koid = int(mm.group(2)) if (mm and mm.group(2)) else 0
                 if oid:
-                    self.on_enemy_killed(oid)
+                    self.on_enemy_killed(oid, koid)
             elif b"@SCORE" in payload:
                 # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
                 # 两套数据一次带回：
