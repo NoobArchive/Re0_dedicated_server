@@ -353,9 +353,45 @@ def _load_skill_table():
 SKILL_TABLE = _load_skill_table()
 SKILL_CD = {k: v["cd"] for k, v in SKILL_TABLE.items()}   # 兼容旧引用
 
-# 本局音乐类型（Magic 15 判定：1 电音 / 2 摇滚 / 3 古典）。真实来源待接（客户端选曲不上报、ctx musicID=0）；
-# 临时用环境变量 RE0_MUSIC_TYPE 覆盖以便测试。
-MUSIC_TYPE = int(os.environ.get("RE0_MUSIC_TYPE") or 0)
+# 本局音乐类型（Magic 15 判定 1 电音 / 2 摇滚 / 3 古典）：由 ctx musicID → music.txt 的 kind 集合判定
+# （客户端 CMusicConfig::IsTheKind(musicID, kind) 同规则）。RE0_MUSIC_TYPE 可强制覆盖（测试用）。
+_MUSIC_TYPE_OVERRIDE = int(os.environ.get("RE0_MUSIC_TYPE") or 0)
+
+
+def _load_music_kinds():
+    """music.txt 的 `kind` 列（如 "0;3"）→ {musicID: {kind,...}}。"""
+    p = (Path(__file__).resolve().parents[4]
+         / "_agent-sandbox" / "gx_dump" / "config" / "music.txt")
+    tbl = {}
+    try:
+        raw = p.read_bytes()
+        t = None
+        for enc in ("utf-16", "utf-8-sig", "latin-1"):
+            try:
+                t = raw.decode(enc)
+                break
+            except Exception:
+                continue
+        for line in (t or "").replace("\r", "").split("\n")[1:]:
+            c = line.split("\t")
+            if len(c) >= 40:
+                try:
+                    mid = int(c[0])
+                except ValueError:
+                    continue
+                kinds = set()
+                for part in c[39].split(";"):
+                    part = part.strip()
+                    if part.isdigit():
+                        kinds.add(int(part))
+                tbl[mid] = kinds
+        log.info("music.txt loaded: %d music kind entries (%s)", len(tbl), p)
+    except Exception as e:  # noqa: BLE001
+        log.info("music.txt not loaded (%s)", e)
+    return tbl
+
+
+MUSIC_KINDS = _load_music_kinds()
 # Magic 20 参数语义：True=万分比（p1/10000 缩减），False=毫秒（直接减）。待实机校准。
 MAGIC_CDR_IS_PERMILLE = True
 # F2C
@@ -405,6 +441,7 @@ class FieldSession:
         self.skill_id = 0               # 本机主动技能 ID（join 时从 ctx 取）
         self.magic_active = {}          # 主动技能触发的限时 Magic：mid -> (到期 now_ms, p1..p4)
         self.magic_perm = []            # 被动技能常驻 Magic：[(mid, p1, p2, p3, p4)]
+        self.music_kinds = set()        # 本局音乐 kind 集合（Magic 15 判定；来自 ctx musicID）
         self.exp = 0                    # 对局内累计经验
         self.level = 1                  # 对局内等级
         self.exp_units = {}             # 未拾取的经验水晶 {id: (cx, cy)}
@@ -734,7 +771,7 @@ class FieldSession:
                 total += p1
             elif mid == 6 and kind == 2:
                 total += p1
-            elif mid == 15 and p2 == kind and MUSIC_TYPE and p1 == MUSIC_TYPE:
+            elif mid == 15 and p2 == kind and p1 in self.music_kinds:
                 total += p3
             elif mid == 16 and p2 == kind and self.kill_count >= p1:
                 total += p3
@@ -790,6 +827,7 @@ class FieldSession:
         self.skill_cd = {}
         self.magic_active = {}
         self.magic_perm = []
+        self.music_kinds = set()
         self.exp = 0
         self.level = 1
         self.exp_units = {}
@@ -1102,6 +1140,11 @@ class FieldSession:
                         if _mid not in (1, 3):
                             self.magic_perm.append((_mid, _p1, _p2, _p3, _p4))
             log.info("conv=%08x PASSIVE magics: %s", self.conv, self.magic_perm)
+            # 本局音乐类型（Magic 15）：ctx musicID(+16) → music.txt kind 集合；RE0_MUSIC_TYPE 可覆盖
+            _mid = int.from_bytes(ctx[16:18], "little") if len(ctx) >= 18 else 0
+            self.music_kinds = ({_MUSIC_TYPE_OVERRIDE} if _MUSIC_TYPE_OVERRIDE
+                                else set(MUSIC_KINDS.get(_mid, ())))
+            log.info("conv=%08x MUSIC id=%d kinds=%s", self.conv, _mid, sorted(self.music_kinds))
             self.send_field(build_notify_player_create(object_id=1, pos=self.last_px,
                                                        name="Painter", account_id=account,
                                                        team_id=1, equip_id=equip,

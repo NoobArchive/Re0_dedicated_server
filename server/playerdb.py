@@ -165,7 +165,7 @@ def compress_initial_sync(buf: bytearray, blocks=BLOCKS) -> bytes:
     return zlib.compress(pack_initial_sync(buf, blocks), 9)
 
 
-def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1) -> bytes:
+def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1, music_id: int = 0) -> bytes:
     """从存档构造 217 字节 SPlayerContex（供 Field 生成角色，字段布局见 responses.SPC_*）。"""
     from .responses import build_player_contex
 
@@ -211,7 +211,8 @@ def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1) -> byt
     return build_player_contex(account_id=account_id, name=name, team_id=team_id,
                                head_id=head, equip_id=equip, active_skill=skill,
                                active_level=skill_lvl, passive_skill=passive,
-                               passive_level=1, faces=faces, passives=passives)
+                               passive_level=1, faces=faces, passives=passives,
+                               music_id=music_id)
 
 
 if __name__ == "__main__":

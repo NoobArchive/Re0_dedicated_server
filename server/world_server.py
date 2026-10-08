@@ -38,7 +38,7 @@ from .protocol import (
     C2W_USE_BATTLE_FACE, C2W_ALTER_PLAYER_INFO, C2W_ALTER_FIRST_EVENT,
     C2W_UPLOAD_PICTURE, C2W_DELETE_PICTURE, C2W_QUERY_PICTURE_DATA,
     C2W_QUERY_FOLLOWEES_RANK, C2W_QUERY_WORLD_RECORD, C2W_QUERY_WORLD_MAX_RECORD,
-    C2W_ALTER_USE_SKILL, C2W_ALTER_PASSIVE_SKILL,
+    C2W_ALTER_USE_SKILL, C2W_ALTER_PASSIVE_SKILL, C2W_SET_MUSIC,
 )
 from .playerdb import compress_initial_sync, make_rich_character
 from .responses import (
@@ -118,6 +118,10 @@ def save_skill_max_level(save: bytearray | None) -> int:
     return 1
 
 
+# 账号 → 当前选曲（C2W_SetMusic #10；即客户端 user.ini 的 MusicID）
+ACCOUNT_MUSIC: dict[int, int] = {}
+
+
 def write_field_contex(account_id: int, save: bytearray | None) -> None:
     """把玩家在场上的 SPlayerContex（217B）落盘，供 Field 生成角色。"""
     if save is None:
@@ -125,7 +129,9 @@ def write_field_contex(account_id: int, save: bytearray | None) -> None:
     try:
         from .playerdb import build_field_contex
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
-        (SAVE_DIR / f"{account_id}.ctx").write_bytes(build_field_contex(save, account_id))
+        music = ACCOUNT_MUSIC.get(account_id, 0)
+        (SAVE_DIR / f"{account_id}.ctx").write_bytes(
+            build_field_contex(save, account_id, music_id=music))
     except Exception as e:  # noqa: BLE001
         log.warning("write field contex failed: %s", e)
 
@@ -411,6 +417,15 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 writer.write(build_answer_fusion(fid, 1))
                 await writer.drain()
                 log.info("-> #56 CAnswerFusion id=%d (+skin)", fid)
+            elif msg_id == C2W_SET_MUSIC:
+                # [10][i16 nMusicID]：客户端当前选曲（user.ini 的 MusicID）→ 存下并写进 ctx
+                # （ctx 的 musicID 会随 #2 NotifyPlayerCreate 带给所有客户端：观战也能看到音乐；
+                #   Field 用它 + music.txt 的 kind 判定 Magic 15 音乐类被动）
+                mid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
+                if mid:
+                    ACCOUNT_MUSIC[account_id] = mid
+                    write_field_contex(account_id, save)
+                log.info("-> SetMusic id=%d", mid)
             elif msg_id == C2W_DELOCK_SKILL:
                 sid = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
                 if save is not None:
