@@ -318,6 +318,14 @@ def eval_teams_out():
         for s in list(SESSIONS.values()):
             if s.joined and not s.finished:
                 s.send_field(msg)
+        # ★出局清地（游戏规则，2026-10-08）：该队领地格全部清空。
+        #   客户端侧由上面的 `#3(id,0)` 销毁触发 `DestroyPlayer + CManor::RemovePlayer`（连领地一起清）；
+        #   服务端侧在这里同步清 TERRITORY/OWNER（否则领地分、归属、拾取判定还会把出局队的地算进去）。
+        for _i in range(len(TERRITORY)):
+            _v = TERRITORY[_i]
+            if _v != 0xFF and (_v >> 4) == team:
+                TERRITORY[_i] = 0xFF
+                TERRITORY_OWNER[_i] = 0xFF
         # ★出局队不再重生 → 把其 **AI 成员的"尸体"也销毁**（否则客户端会一直画着"活着的"敌人，
         #   用户实测：铁头灭队后另一客户端看那片区域，AI 好像还活着）。
         for _m in (TEAM_MEMBER_OIDS[team] if team < len(TEAM_MEMBER_OIDS) else ()):
