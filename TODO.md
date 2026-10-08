@@ -17,6 +17,12 @@
   ▸ 历史注记：`ad83af6` 曾做"击杀方上报→服务端强杀 + SELFOUT 去重"（保留——将来客户端若能自行判死，走那条更精确）；
     更早版本表述："依赖受害方客户端本地碰撞判死 → `OnDie(Killer)` → `@SELFOUT <killer>`"。
   ▸ 客户端线索见 `Re0_dedicated_client/TODO.md`（`CMPConcrete` 铁头魔法类 / 谁调 `KilledByPlayer`）。
+  ▸ 2026-10-08 续：**已扩展到 AI** `258d477`（开盾期格距 ≤1 撞死占位 AI，走 `on_enemy_killed`）。
+- [x] **重生改"安全格"** — `258d477`：`_safe_spawn_cell`（本队领地 → 空格 → 原始点）用于 AI 与真人，
+  修"敌方重生在（被打下的）敌方领地上"；AI 重生加位置日志。
+- [ ] **普通贴身碰撞击杀在 AI 重生后失效（疑点）**：用户反馈"敌方在错误领地重生后**只有铁头能杀**"。
+  疑为客户端 `#2` 重建 AI 后"可击杀"状态位未重建（基类 `OnSetPosition` @0x343904 判定用 `*(player+372)`）。
+  下一步：客户端侧定位 `+372`(0x174) 写入点；或服务端对 AI 重生改"`#3` 销毁 + `#2` 重建"组合验证。现由服务端铁头绕过。
 - [ ] **jinengjiacheng HUD（技能积分加成提示）调查**：元素在 .so 原生侧（`jinengjiacheng.wenzi/.shuzifuhao`
   节点 + `fx/cfg/jineng_jiacheng_{zi,da,xiao}.eft`；另有 `texiaojiachengda.*`）。
   下一步：找这些字符串 xref → 反编译控制函数，确认它读什么（技能配置？某 prop？），再决定服务端是否需下发信号。
