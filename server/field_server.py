@@ -419,8 +419,9 @@ def check_concrete_kills():
                     continue
                 _dd = _dist(_ax, _ay)
                 _best = _dd if _best is None else min(_best, _dd)
-            log.info("conv=%08x CONCRETE active oid=%d px=%s report=%s nearest-enemy=%s range=%d",
-                     k.conv, k.object_id, k.last_px, _alt, _best, CONCRETE_KILL_RANGE)
+            log.info("conv=%08x CONCRETE active oid=%d px=%s repo=%s move=%s nearest-enemy=%s range=%d",
+                     k.conv, k.object_id, k.last_px, getattr(k, "last_report_cell", None),
+                     getattr(k, "last_move_cells", None), _best, CONCRETE_KILL_RANGE)
         for _v_oid, v in list(MATCH.reals.items()):
             if v is k or not v.joined or v.finished or v.dead:
                 continue
@@ -656,6 +657,7 @@ class FieldSession:
         self.account = 0
         self.last_px = (80, 80)
         self.last_report_cell = None    # ★最近一次 `C2F #12` 领地上报的格（≈玩家当前格，作 last_px 的交叉校验）
+        self.last_move_cells = None     # ★最近一次 `C2F #2` 解码出的 (cx,cy,tcx,tcy)（诊断 last_px 被谁覆盖）
         self.manor_index = 0
         self.manor_id = 1          # grid 索引 0 ↔ AnswerJoinRoom 第 0 个 entry 的 manorID=1
         self.color = TEAM_COLORS[0]
@@ -1546,9 +1548,13 @@ class FieldSession:
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
                      len(succeed), equip, sorted(MATCH.reals))
         elif msg_id == C2F_NATIVE_MOVE_TO:
-            if getattr(self, "_move_log", 0) < 5:      # ★采样原始载荷（解码 last_px 的依据，5 条）
+            # ★采样原始载荷：前 5 条 + **盾激活期间每秒 1 条**（解码 last_px 被谁覆盖）
+            _shield = self.magic_active.get(7)
+            _shielded = bool(_shield) and now_ms() < _shield[0]
+            if getattr(self, "_move_log", 0) < 5 or (_shielded and now_ms() - getattr(self, "_move_log_ms", 0) > 1000):
                 self._move_log = getattr(self, "_move_log", 0) + 1
-                log.info("conv=%08x C2F #2 move raw=%s", self.conv, payload[:20].hex())
+                self._move_log_ms = now_ms()
+                log.info("conv=%08x C2F #2 move raw=%s shield=%s", self.conv, payload[:20].hex(), _shielded)
             if len(body) >= 8:
                 px = int.from_bytes(body[0:2], "little")   # posX (logic)
                 py = int.from_bytes(body[2:4], "little")   # posY
@@ -1557,6 +1563,7 @@ class FieldSession:
                 speed = int.from_bytes(body[8:10], "little") if len(body) >= 10 else 0   # this+56（速度）
                 cx, cy = (px // 16) & 0xFF, (py // 16) & 0xFF
                 tcx, tcy = (tx // 16) & 0xFF, (ty // 16) & 0xFF
+                self.last_move_cells = (cx, cy, tcx, tcy)
                 sx, sy = cx, cy
                 # 服务端权威：逐格走，维护领地（trail + 自碰消除）
                 steps = 0
