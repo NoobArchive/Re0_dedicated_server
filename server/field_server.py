@@ -269,6 +269,9 @@ def broadcast_score():
     """
     entries = []
     for oid in sorted(SLOT_TEAM):
+        if SLOT_TEAM[oid] in MATCH.teams_out:
+            entries.append((oid, 0))            # ★出局队伍：排行归 0（复刻原版"已出局"观感）
+            continue
         sess = MATCH.reals.get(oid)
         if sess is not None and sess.joined:
             area = member_area(oid)
@@ -373,7 +376,8 @@ def _safe_spawn_cell(team: int):
     return fallback or (sx, sy)
 
 
-CONCRETE_KILL_RANGE = 2    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；客户端视觉 1~2 格内即贴身）
+CONCRETE_KILL_RANGE = 3    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；原版 magic7 p1=2，
+                           #   服务端放宽到 3 以容忍客户端 AI 位置/取整误差 —— 见 TODO 实测）
 
 
 def check_concrete_kills():
@@ -973,22 +977,23 @@ class FieldSession:
         log.info("conv=%08x RESPAWN oid=%d at %s", self.conv, self.object_id, self.last_px)
 
     def exp_unit_claim(self, cx: int, cy: int):
-        """本会话对某水晶格的**抢夺优先级**（Match 级仲裁用，2026-10-08 第7轮）：越小越优先，None=不可拿。
+        """本会话对某水晶格的**抢夺优先级**（Match 级仲裁用）：越小越优先，None=不可拿。
 
-        - 距离 ≤ `PICK_EXP_RANGE` 格 → 返回距离（近者优先）；
-        - 否则若该格被己方领地覆盖（圈地吃水晶）→ 返回 1000+距离（"覆盖"次优先于"近身"）；
-        - 死亡/等重生中不可拿（否则尸体会吃掉自己掉的宝石）。
+        ★优先级（2026-10-08 第 7 轮·续2，修"归属方"问题）：
+          1) **本队领地覆盖**（圈地拾取）→ 返回距离 d（本队内近者优先；**不让仅路过的敌人抢走**）；
+          2) 仅邻近（≤ `PICK_EXP_RANGE` 格）→ 返回 `1000 + d`（次优先）；
+        - 死亡/等重生中不可拿。
         """
         if self.dead:
             return None
         px, py = self.last_px
         d = max(abs(cx - px), abs(cy - py))
-        if d <= PICK_EXP_RANGE:
-            return d
         if 0 <= cx < MANOR_W and 0 <= cy < MANOR_H:
             v = TERRITORY[cy * MANOR_W + cx]
             if v != 0xFF and (v >> 4) == self.manor_index:
-                return 1000 + d
+                return d                      # ① 圈地覆盖：最高优先
+        if d <= PICK_EXP_RANGE:
+            return 1000 + d                   # ② 仅路过拾取
         return None
 
     def take_exp_unit(self, uid: int, cx: int, cy: int):
