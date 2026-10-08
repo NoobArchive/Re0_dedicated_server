@@ -13,6 +13,8 @@
 - [x] **结算成员按贡献排序**（`playerRank` 跟随）— `2184bdf`。
 - [ ] **铁头（Magic7）击杀链路验收**：依赖受害方客户端本地碰撞判死 → `OnDie(Killer)` → `@SELFOUT <killer>`；
   若受害方不触发（客户端碰撞判定不跑），下一手查 `CPlayerClient`/`CFightCalculator` 的碰撞死亡路径。
+  ▸ 2026-10-08 续：已实现**击杀方判死上报 → 服务端权威强杀 + SELFOUT 去重**（`ad83af6`）——等待复测；
+  客户端线索见 `Re0_dedicated_client/TODO.md`（`CMPConcrete` 铁头魔法类 / 谁调 `KilledByPlayer`）。
 - [ ] **jinengjiacheng HUD（技能积分加成提示）调查**：元素在 .so 原生侧（`jinengjiacheng.wenzi/.shuzifuhao`
   节点 + `fx/cfg/jineng_jiacheng_{zi,da,xiao}.eft`；另有 `texiaojiachengda.*`）。
   下一步：找这些字符串 xref → 反编译控制函数，确认它读什么（技能配置？某 prop？），再决定服务端是否需下发信号。
