@@ -68,6 +68,46 @@ SYNC_INTERVAL = 5.0  # 秒
 SAVES: dict[str, bytearray] = {}   # account -> CPlayerDB 缓冲（会话内持久）
 PICTURES: dict[str, dict[int, bytes]] = {}   # account -> {pictureType: jpg bytes}
 SAVE_DIR = Path(__file__).resolve().parent.parent / "saves"
+
+# ---- SDK account → 游戏内 UID ----
+# 修（2026-10-08）：原先所有账号共用 DEFAULT_ACCOUNT_ID → ctx/会话/ladder 全撞车，第二个客户端进不了 Field。
+# 数字账号直接取数值（与存档文件名一致，即原版方案）；非数字则顺序分配并持久化到 saves/account_uids.json。
+ACCOUNT_UIDS: dict[str, int] = {}
+_NEXT_UID = [DEFAULT_ACCOUNT_ID]
+
+
+def _load_account_uids():
+    try:
+        p = SAVE_DIR / "account_uids.json"
+        if p.exists():
+            ACCOUNT_UIDS.update({k: int(v) for k, v in json.loads(p.read_text("utf-8")).items()})
+            if ACCOUNT_UIDS:
+                _NEXT_UID[0] = max(ACCOUNT_UIDS.values()) + 1
+            log.info("loaded %d account->uid mapping(s)", len(ACCOUNT_UIDS))
+    except Exception as e:  # noqa: BLE001
+        log.warning("account_uids.json load failed: %s", e)
+
+
+def account_uid(account: str) -> int:
+    """SDK account → 唯一 UID（数字账号 = 其数值；非数字顺序分配并持久化）。"""
+    if account and account in ACCOUNT_UIDS:
+        return ACCOUNT_UIDS[account]
+    if account.isdigit():
+        uid = int(account) & 0xFFFFFFFF
+    else:
+        uid = _NEXT_UID[0]
+        _NEXT_UID[0] += 1
+    if account:
+        ACCOUNT_UIDS[account] = uid
+        if not account.isdigit():
+            try:
+                SAVE_DIR.mkdir(parents=True, exist_ok=True)
+                (SAVE_DIR / "account_uids.json").write_text(json.dumps(ACCOUNT_UIDS), "utf-8")
+            except OSError as e:
+                log.warning("account_uids.json save failed: %s", e)
+    return uid
+
+
 GAME_SWITCH = 0xFFFFFFFF           # #90 全开位掩码
 FIELD_HOST = "10.0.2.2"            # Field 服务器地址（#4 CFieldInfo 下发；NAT 下宿主固定为 10.0.2.2）
 FIELD_PORT = 15063
@@ -304,7 +344,8 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
             if msg_id == C2W_VALIDATE_CLIENT:
                 account = parse_validate_account(payload)
-                log.info("CValidateClient account=%r (%d bytes)", account, len(body))
+                account_id = account_uid(account)   # ★每个 SDK 账号独立 UID（ctx/会话/ladder 不再撞车）
+                log.info("CValidateClient account=%r -> uid=%d (%d bytes)", account, account_id, len(body))
                 save = SAVES.get(account)
                 is_new = save is None
                 if save is None:
@@ -631,6 +672,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
 async def amain(host: str, port: int):
     _load_saves()
+    _load_account_uids()
     asyncio.create_task(field_result_poller())
     server = await asyncio.start_server(handle_client, host, port)
     addrs = ", ".join(str(s.getsockname()) for s in server.sockets or [])
