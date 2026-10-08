@@ -11,10 +11,12 @@
   客户端重打包 bop/bili（见客户端 `TODO.md`/`CHANGELOG.md`）。
   ⚠️ 待实机联合测试：铁头（技能7）击杀、真人互杀横幅/计分。
 - [x] **结算成员按贡献排序**（`playerRank` 跟随）— `2184bdf`。
-- [ ] **铁头（Magic7）击杀链路验收**：依赖受害方客户端本地碰撞判死 → `OnDie(Killer)` → `@SELFOUT <killer>`；
-  若受害方不触发（客户端碰撞判定不跑），下一手查 `CPlayerClient`/`CFightCalculator` 的碰撞死亡路径。
-  ▸ 2026-10-08 续：已实现**击杀方判死上报 → 服务端权威强杀 + SELFOUT 去重**（`ad83af6`）——等待复测；
-  客户端线索见 `Re0_dedicated_client/TODO.md`（`CMPConcrete` 铁头魔法类 / 谁调 `KilledByPlayer`）。
+- [x] **铁头（Magic7）击杀链路验收** —— **改服务端权威碰撞判死** `0086781`：实机日志证实客户端两侧都不判死
+  （无任何真人受害者上报）→ `check_concrete_kills()` 5Hz 判定（开盾期格距 ≤1 敌队真人 → `_pvp_kill`）。
+  〔待复测：撞上应当立刻死亡+击杀者得分〕
+  ▸ 历史注记：`ad83af6` 曾做"击杀方上报→服务端强杀 + SELFOUT 去重"（保留——将来客户端若能自行判死，走那条更精确）；
+    更早版本表述："依赖受害方客户端本地碰撞判死 → `OnDie(Killer)` → `@SELFOUT <killer>`"。
+  ▸ 客户端线索见 `Re0_dedicated_client/TODO.md`（`CMPConcrete` 铁头魔法类 / 谁调 `KilledByPlayer`）。
 - [ ] **jinengjiacheng HUD（技能积分加成提示）调查**：元素在 .so 原生侧（`jinengjiacheng.wenzi/.shuzifuhao`
   节点 + `fx/cfg/jineng_jiacheng_{zi,da,xiao}.eft`；另有 `texiaojiachengda.*`）。
   下一步：找这些字符串 xref → 反编译控制函数，确认它读什么（技能配置？某 prop？），再决定服务端是否需下发信号。
