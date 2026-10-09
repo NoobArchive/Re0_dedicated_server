@@ -267,9 +267,11 @@ fs.SESSIONS[("x", 2)] = killer
 fs.FieldSession.on_enemy_killed(killer, 1, 2)      # killer 的客户端上报：受害者 1、击杀者 2
 assert victim.dead is True, victim.dead
 assert killer.battle_kills == {1: 1} and killer.kill_score == fs.KILL_PRIZE, (killer.battle_kills, killer.kill_score)
-# 受害者收到 #3（含 killer），击杀方**不**收（防二次死亡）
+# 受害者收到 #3（含 killer，Die 动画）；击杀方收到 **killer=0 的 destroy**（清轨迹线，2026-10-09 修；
+# 旧版击杀方什么都不收 → 击杀方视角里死者轨迹线残留）
 assert any(m[0] == 3 for m in victim.sent), victim.sent
-assert not any(m[0] == 3 for m in killer.sent), killer.sent
+assert any(m == bytes([3, 1, 2]) for m in victim.sent), ("victim 应收 Die(killer=2)", victim.sent)
+assert any(m == bytes([3, 1, 0]) for m in killer.sent), ("killer 应收 destroy(killer=0)", killer.sent)
 # case 14: 受害方随后补报 @SELFOUT（本地死亡回调）→ 去重忽略
 n_kills_before = killer.kill_count
 fs.FieldSession._handle_field_payload(victim, b"\x07@SELFOUT 2")
@@ -416,5 +418,26 @@ _ws.FIELD_STATE_PATH.write_text(
     _j.dumps({"ts": fs.epoch_ms() - 999999, "busy": True, "accounts": [111]}), "utf-8")
 assert _ws._field_busy() == (False, set()), "过期应回退（不再把对局中误判为空闲）"
 print("case23 OK  (Field<->World 状态文件: epoch ms 口径一致, busy 正确)")
+
+# case 24: 撞敌方轨迹线 → 线主死（切割击杀，用户 2026-10-09 确认方向）
+_k = FakeSess(1, 0)
+_v = FakeSess(2, 1)
+_k._check_trail_kill = fs.FieldSession._check_trail_kill.__get__(_k)
+_kills = []
+_k._pvp_kill = lambda victim: _kills.append(victim.object_id)
+fs.MATCH.reals.clear()
+fs.MATCH.reals[1] = _k
+fs.MATCH.reals[2] = _v
+_v.trail_set = {5 * fs.MANOR_W + 7}
+assert _k._check_trail_kill((7, 5)) is True and _kills == [2], (_kills,)
+assert _k._check_trail_kill((7, 6)) is False            # 非轨迹格不算
+_k2 = FakeSess(3, 0)
+_k2._check_trail_kill = fs.FieldSession._check_trail_kill.__get__(_k2)
+_k2.manor_index = 1                                     # 同队 → 不杀
+_v.manor_index = 1
+assert _k2._check_trail_kill((7, 5)) is False, "同队轨迹不应击杀"
+# #3 分支：killer!=0（Die）与 killer==0（destroy 清线）字节不同
+assert _rs.build_notify_player_destroy(2, 1) != _rs.build_notify_player_destroy(2, 0)
+print("case24 OK  (撞敌方轨迹线→线主死; 同队不杀; #3 Die/destroy 分支)")
 
 print("ALL OK")

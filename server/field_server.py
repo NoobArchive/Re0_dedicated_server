@@ -911,6 +911,29 @@ class FieldSession:
         """重生点：复刻 `Teambattlerebornsaferange`（本队领地 → 空格 → 原始出生点）。"""
         return _safe_spawn_cell(team)
 
+    def _check_trail_kill(self, cell):
+        """★撞敌方轨迹线 → **线主判死**（传统 paper.io "切割"击杀；用户 2026-10-09 确认方向）。
+
+        方案B 下客户端对**真人之间**的轨迹碰撞不判死（实测：双方各自穿过对方的线），故由服务端权威实现：
+        本机走到某**敌队真人**的轨迹格上 → 该真人 `_pvp_kill`（击杀归属本机）。同队（共用一面领地旗）不算。
+        （AI 不在此列：客户端本地逻辑本就会撞死 AI 并按 `@ENEMYOUT` 上报。）
+        """
+        x, y = cell
+        if not (0 <= x < MANOR_W and 0 <= y < MANOR_H):
+            return False
+        i = y * MANOR_W + x
+        for _o, v in list(MATCH.reals.items()):
+            if v is self or not v.joined or v.dead or v.finished:
+                continue
+            if v.manor_index == self.manor_index:      # 队友不杀
+                continue
+            if i in v.trail_set:
+                self._pvp_kill(v)
+                log.info("conv=%08x TRAIL KILL owner=%d by=%d cell=%s (轨迹线切割)",
+                         self.conv, v.object_id, self.object_id, cell)
+                return True
+        return False
+
     def on_enemy_killed(self, oid: int, killer_oid: int = 0, skip=None):
         """敌方成员（AI）被击杀：记明细/计分 + Match 级去重；出局判定交给 `eval_teams_out()`。
 
@@ -993,10 +1016,16 @@ class FieldSession:
             return
         victim.dead = True
         victim.respawn_at = now_ms() + REBIRTH_MS
-        _msg = build_notify_player_destroy(victim.object_id, self.object_id)
+        # ★轨迹线清理（2026-10-09）：`#3` 的 **killerID==0** 分支才会 `CManor::RemovePlayer`（清轨迹+领地，
+        #   见 docs/field-protocol.md / changelog 00ba84b）；`killerID!=0` 只走 `KilledByPlayer+Die`（动画）。
+        #   原先对**所有**非击杀方一律发 killerID≠0 → 观战/击杀方视角里死者轨迹线**残留**。
+        #   现改为：**死者本人**收 Die 分支（动画 + 本机自行清理），**其余所有人（含击杀方）**收 destroy 分支
+        #   （显式清轨迹线/领地）。击杀方本地若已判死，重复 destroy 一般是幂等的（不再重发 `#2` 即可避免重生崩溃）。
+        _msg_die = build_notify_player_destroy(victim.object_id, self.object_id)
+        _msg_clr = build_notify_player_destroy(victim.object_id, 0)
         for _s in list(SESSIONS.values()):
-            if _s.joined and not _s.finished and _s is not self:
-                _s.send_field(_msg)
+            if _s.joined and not _s.finished:
+                _s.send_field(_msg_die if _s is victim else _msg_clr)
         self._credit_kill(victim.object_id, base=victim.last_px, level=victim.level)
         log.info("conv=%08x PVP KILL victim=%d by=%d", self.conv, victim.object_id, self.object_id)
         eval_teams_out()
@@ -1707,6 +1736,9 @@ class FieldSession:
                     else:
                         break
                     res = self.advance((nx, ny))
+                    # ★撞敌方轨迹线 → 线主死（切割击杀；用户 2026-10-09 确认）。判死则本段移动中止。
+                    if not self.dead and self._check_trail_kill((nx, ny)):
+                        break
                     if res and res[0] == "fill":
                         # 服务端算出的新增领地 → 正方形 #17 下发（本机绘制 + 其他人同步）
                         self.send_manor_fill(res[1])
