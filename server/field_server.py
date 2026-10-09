@@ -392,6 +392,12 @@ def eval_teams_out():
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
                     s.send_field(_dm)
+        # ★被灭队的真人**立即结算**（出局页）——不必等全场打完（2026-10-09 用户实测：A 队被灭时
+        #   A 队真人没收到任何结算）。`_finish_match` 幂等，后面全场结算会提前返回。
+        for _m in (TEAM_MEMBER_OIDS[team] if team < len(TEAM_MEMBER_OIDS) else ()):
+            _rs = MATCH.reals.get(_m)
+            if _rs is not None and _rs.joined and not _rs.finished:
+                _rs._finish_match(2, self_out=True)
     if newly:
         alive = [t for t in range(len(TEAM_MEMBER_OIDS)) if t not in MATCH.teams_out]
         for s in list(SESSIONS.values()):
@@ -1016,6 +1022,8 @@ class FieldSession:
             return
         victim.dead = True
         victim.respawn_at = now_ms() + REBIRTH_MS
+        victim.trail.clear()                          # ★死后清轨迹（防"双"残留格被踩 → 误杀；2026-10-09）
+        victim.trail_set.clear()
         # ★轨迹线清理（2026-10-09）：`#3` 的 **killerID==0** 分支才会 `CManor::RemovePlayer`（清轨迹+领地，
         #   见 docs/field-protocol.md / changelog 00ba84b）；`killerID!=0` 只走 `KilledByPlayer+Die`（动画）。
         #   原先对**所有**非击杀方一律发 killerID≠0 → 观战/击杀方视角里死者轨迹线**残留**。
@@ -1102,7 +1110,12 @@ class FieldSession:
         """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
         self.dead = False
         self.last_px = self._safe_spawn(self.manor_index)
-        ctx = load_field_contex(self.account)
+        # ★重生重写队伍归属（2026-10-09）：原来直接下发存档 ctx（team 恒为 1）→ 重生后又变回 A 队
+        #   （颜色/排行榜/可被 A 击杀）。与 join 同口径用 `ctx_with_team`。
+        ctx = self._ctx if len(self._ctx) >= SPC_SIZE else load_field_contex(self.account)
+        ctx = ctx_with_team(ctx, self.manor_index)
+        self.trail.clear()                          # ★重生清旧轨迹（否则残留不可见"轨迹格"→ 被撞即误杀）
+        self.trail_set.clear()
         equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
         lvl = ctx[174] if len(ctx) > 174 else 1
         _me = build_notify_player_create(object_id=self.object_id, pos=self.last_px,
@@ -1368,6 +1381,12 @@ class FieldSession:
         if self_out:
             order.remove(self.manor_index)
             order.append(self.manor_index)   # 己方出局 → 挪到最后
+        elif settlement_type == 2:
+            # ★"其他人都死亡了"（eSettlementType_OthersDie）→ 本队是**唯一存活 = 完胜**，强制第 1。
+            #   否则被灭队残留的击杀/连击分可能反超 → 客户端 `bFirst=(teamRank==1)` 为假 → 误显示"出局"
+            #   （2026-10-09 用户实测：B 全歼后双方都显示"出局"）。
+            order.remove(self.manor_index)
+            order.insert(0, self.manor_index)
         my_rank = order.index(self.manor_index)
         teams = [teams[i] for i in order]
         data = {"settlementType": settlement_type, "teamRank": my_rank,
@@ -1883,6 +1902,8 @@ class FieldSession:
                         killer = None
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
+                self.trail.clear()                   # ★死后清轨迹（防残留格被踩误杀；2026-10-09）
+                self.trail_set.clear()
                 # #3：有真人击杀者 → 传其 oid；否则哨兵 0xFF（有死亡动画；0 = 直接销毁无动画）
                 self.broadcast(build_notify_player_destroy(self.object_id, killer_oid if killer else 0xFF),
                                exclude_self=True)

@@ -51,6 +51,9 @@ class FakeSess:
         self._pvp_kill = fs.FieldSession._pvp_kill.__get__(self, FakeSess)
         self.on_enemy_killed = fs.FieldSession.on_enemy_killed.__get__(self, FakeSess)
         self.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(self, FakeSess)
+        self.respawn = fs.FieldSession.respawn.__get__(self, FakeSess)
+        self._safe_spawn = fs.FieldSession._safe_spawn.__get__(self, FakeSess)
+        self.skill_id = 0
 
     def magic_score_bonus(self, kind):
         return 0
@@ -68,6 +71,8 @@ class FakeSess:
         self.sent.append(m)
 
     def _finish_match(self, t, self_out=False):
+        if self.fin:                     # 幂等（模拟真实实现：已预约则不重复）
+            return
         self.fin.append((t, self_out))
 
     def broadcast(self, *a, **k):
@@ -121,8 +126,9 @@ fs.MATCH.reals[2] = b1
 fs.MATCH.ai_dead_until[5] = 10 ** 18  # B2 占位 AI 死 + B1 真人死 => B 出局
 fs.eval_teams_out()
 assert fs.MATCH.teams_out == {1}, fs.MATCH.teams_out
-assert b1.fin == [] and a1.fin == [], (b1.fin, a1.fin)
-print("case3 OK  (真人+AI 混合出局判定；他真人存活 -> 暂不结算)")
+# ★2026-10-09：被灭队（B）的真人**立即**收出局结算（用户实测要求）；A 队真人仍在场 → 不结算
+assert b1.fin == [(2, True)] and a1.fin == [], (b1.fin, a1.fin)
+print("case3 OK  (真人+AI 混合出局判定；被灭队真人立即结算, 他真人存活不结算)")
 
 # case 4: 真人坑位的 @ENEMYOUT 必须被忽略（防"A1 假人夺舍"）
 clean()
@@ -439,5 +445,22 @@ assert _k2._check_trail_kill((7, 5)) is False, "同队轨迹不应击杀"
 # #3 分支：killer!=0（Die）与 killer==0（destroy 清线）字节不同
 assert _rs.build_notify_player_destroy(2, 1) != _rs.build_notify_player_destroy(2, 0)
 print("case24 OK  (撞敌方轨迹线→线主死; 同队不杀; #3 Die/destroy 分支)")
+
+# case 25: 重生重写队伍归属（否则重生后跑回 A 队）+ 死亡/重生清轨迹（防残留格误杀）
+_v = FakeSess(2, 1)                                   # B 队真人
+_v._ctx = _rs.build_player_contex(account_id=0, name="B1", team_id=1)   # 存档 ctx（team 恒为 1）
+_v.trail = [(1, 1)]; _v.trail_set = {1 * fs.MANOR_W + 1}
+_v.respawn()
+_me = [m for m in _v.sent if m and m[0] == 2][-1]
+_team_in_me = int.from_bytes(_me[5 + _rs.SPC_TEAM_ID:5 + _rs.SPC_TEAM_ID + 4], "little")
+assert _team_in_me == 2, ("重生 #2 的 ctx 队伍应为 B(2)", _team_in_me)
+assert not _v.trail_set and not _v.trail, "重生应清轨迹"
+# 死亡清轨迹（_pvp_kill）
+_k = FakeSess(1, 0); _v2 = FakeSess(3, 1)
+fs.MATCH.reals[1] = _k; fs.MATCH.reals[3] = _v2
+_v2.trail_set = {9}
+_k._pvp_kill(_v2)
+assert not _v2.trail_set, "死后应清轨迹（防残留格被踩误杀）"
+print("case25 OK  (重生重写队伍归属 team=B + 死亡/重生清轨迹)")
 
 print("ALL OK")
