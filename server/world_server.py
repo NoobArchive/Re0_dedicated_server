@@ -266,6 +266,47 @@ async def send_field_info_later(writer: asyncio.StreamWriter, delay: float):
 # 账号 → 当前 World 连接的 writer（用于结算下发）
 ACCOUNT_WRITERS: dict[int, asyncio.StreamWriter] = {}
 
+# ---- 匹配预备窗 + roster（2026-10-09）------------------------------------
+# 目标：同批匹配的真人**同时**进 Field，并把名单（Field 坑位 → 账号）预写文件交给 Field，
+#       避免"先后进场 / 后加入顶替 / 名单空洞"。
+MATCH_PREP_WINDOW = 10.0                       # 预备窗（秒）：窗口结束时统一下发 #4
+MATCH_ROSTER_PATH = SAVE_DIR / "match_roster.json"
+_mm_queue: dict[int, asyncio.StreamWriter] = {}     # account_id -> writer（本窗口内）
+_mm_task: "asyncio.Task | None" = None
+
+
+def _mm_policy_order():
+    """真人占坑顺序（与 Field 口径一致）：默认同队优先 `(1,4,2,5,3,6)`；`RE0_TEAM_SPLIT` → 一人一队 `(1,2,3,4,5,6)`。"""
+    return (1, 2, 3, 4, 5, 6) if os.environ.get("RE0_TEAM_SPLIT") else (1, 4, 2, 5, 3, 6)
+
+
+async def _mm_flush_after_window():
+    """预备窗到点：写 roster 文件 + 给队列里每个连接同时下发 `#4 CFieldInfo`。"""
+    global _mm_task
+    await asyncio.sleep(MATCH_PREP_WINDOW)
+    _mm_task = None
+    queue = dict(_mm_queue)
+    _mm_queue.clear()
+    if not queue:
+        return
+    order = _mm_policy_order()
+    slots = {}
+    for i, account in enumerate(queue):
+        slots[str(order[i] if i < len(order) else order[-1])] = account
+    try:
+        MATCH_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MATCH_ROSTER_PATH.write_text(json.dumps({"ts": int(time.time() * 1000), "slots": slots}), "utf-8")
+        log.info("-> roster %s slots=%s (window %.0fs)", MATCH_ROSTER_PATH.name, slots, MATCH_PREP_WINDOW)
+    except OSError as e:  # noqa: BLE001
+        log.warning("roster write failed: %s", e)
+    for account, w in queue.items():
+        try:
+            w.write(build_field_info(FIELD_HOST, FIELD_PORT, FIELD_KEY))
+            await w.drain()
+            log.info("-> #4 CFieldInfo -> account=%d (prep window closed)", account)
+        except (ConnectionError, asyncio.CancelledError):
+            pass
+
 
 async def field_result_poller():
     """全局唯一轮询：读 `saves/field_result_<account>.json`，向该账号**当前** World 连接下发 `#27` 结算。
@@ -408,11 +449,16 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 await writer.drain()
                 log.info("-> #5 CTeamResult (leave)")
             elif msg_id == C2W_START_MATCH_TEAM:
+                global _mm_task
                 writer.write(build_answer_start_match_team())
                 await writer.drain()
-                log.info("-> #17 CAnswerStartMatchTeam")
-                asyncio.create_task(send_field_info_later(writer, 2.0))
+                _mm_queue[account_id] = writer
+                if _mm_task is None:
+                    _mm_task = asyncio.create_task(_mm_flush_after_window())
+                log.info("-> #17 CAnswerStartMatchTeam（预备窗 %.0fs 内聚合，当前 %d 人）",
+                         MATCH_PREP_WINDOW, len(_mm_queue))
             elif msg_id == C2W_STOP_MATCH_TEAM:
+                _mm_queue.pop(account_id, None)
                 writer.write(build_answer_stop_match_team())
                 await writer.drain()
                 log.info("-> #18 CAnswerStopMatchTeam")

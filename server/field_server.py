@@ -207,6 +207,30 @@ def _real_slot_order():
 AI_SLOTS = (4, 5, 6)             # 未被 REAL_SLOT_ORDER 占用、放占位 AI 的坑位
 
 
+def load_match_roster():
+    """读 World 预写的名单（`saves/match_roster.json`，60s 内有效）→ `{Field坑位oid: 账号}`。
+
+    World 在**预备窗**结束时写名单并同时下发 `#4`；Field 在新一局开局时读一次 → 按名单分配坑位
+    （不再"后加入顶替/空洞"，两客户端同时进场的进度也一致）。旧文件名不存在/过期 → 返回 {}（回退旧逻辑）。
+    ⚠️ 名单里存的是 World 的 `account_id`（数字账号=SDK 账号本身），与 `C2F #0` 里的 account 一致。
+    """
+    import json
+    p = SAVE_DIR / "match_roster.json"
+    try:
+        d = json.loads(p.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if now_ms() - int(d.get("ts", 0)) > 60000:
+        return {}
+    out = {}
+    for k, v in (d.get("slots") or {}).items():
+        try:
+            out[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 class Match:
     """一场对局。现阶段只维护一场（MATCH），但状态已全部收拢，便于将来多场/多模式/多真人。"""
 
@@ -220,6 +244,7 @@ class Match:
         self.drop_id_next = [DROP_ID_BASE]
         self.exp_units: dict[int, tuple[int, int]] = {}
         self.reals: dict[int, "FieldSession"] = {}   # objectID -> 真人会话
+        self.roster: dict[int, int] = {}             # ★World 预备窗名单 {Field坑位oid: 账号}（2026-10-09）
         self.teams_out: set[int] = set()             # ★Match 级出局队伍（唯一权威；2026-10-08 第7轮）
         self.started = False
         self.join_ms = 0
@@ -248,6 +273,7 @@ def territory_reset():
     DROP_ID_NEXT[0] = DROP_ID_BASE
     MATCH.exp_units.clear()
     MATCH.reals.clear()
+    MATCH.roster.clear()
     MATCH.teams_out.clear()
     MATCH.started = True
     MATCH.join_ms = now_ms()
@@ -1448,6 +1474,9 @@ class FieldSession:
             new_match = (not MATCH.started) or (not others)
             if new_match:
                 territory_reset()
+                MATCH.roster = load_match_roster()       # ★World 预备窗名单（无/过期 → 回退占坑顺序）
+                if MATCH.roster:
+                    log.info("新局：使用 World roster %s", MATCH.roster)
                 MATCH.exp_units.update({uid: (cx, cy) for uid, cx, cy in build_exp_units()})
             self._reset_match_state()
             grid, manor_entries = build_initial_manors()
@@ -1469,9 +1498,12 @@ class FieldSession:
             _reuse = next((o for o, s in MATCH.reals.items()
                            if s is not self and s.account == account), None)
             _order = _real_slot_order()
-            oid = _reuse or next((o for o in _order
+            _ros_oid = next((slot for slot, acc in MATCH.roster.items() if acc == account), None)
+            oid = _reuse or _ros_oid or next((o for o in _order
                                   if o not in MATCH.reals and SLOT_TEAM[o] not in MATCH.teams_out),
                                  next((o for o in _order if o not in MATCH.reals), _order[0]))
+            if _ros_oid:
+                log.info("conv=%08x account=%d 按 World roster 分配坑位 %d", self.conv, account, _ros_oid)
             if _reuse:
                 log.info("conv=%08x account=%d 重连 → 复用坑位 %d", self.conv, account, _reuse)
             elif oid in AI_POS or oid in MATCH.ai_dead_until:   # 占位 AI（可能正处死亡 CD）→ 真人顶替
