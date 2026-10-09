@@ -1,0 +1,420 @@
+"""第 7 轮：Match 级出局/结算逻辑冒烟测试（不依赖网络）。
+
+运行：在 `Re0_dedicated_server` 目录下 `python -m server.selftest.smoke_field7`
+（或直接 `python server/selftest/smoke_field7.py`）。
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # Re0_dedicated_server/
+from server import field_server as fs
+
+
+class FakeSess:
+    def __init__(self, oid, team, dead=False):
+        self.object_id = oid
+        self.manor_index = team
+        self.dead = dead
+        self.joined = True
+        self.finished = False
+        self.account = 0
+        self.conv = 0xD14D4926
+        self.sent = []
+        self.fin = []
+        # ---- 第7轮成员级计分/结算所需属性 ----
+        self.combo_score = 0
+        self.kill_score = 0
+        self.kill_count = 0
+        self.max_combo = 0
+        self.combo = 0
+        self.rhythm_counts = [0, 0, 0, 0]
+        self.pickup_coin = 0
+        self.battle_kills = {}
+        self.client_stru = {}
+        self.join_ms = 0
+        self._ctx = b""
+        self.finish_type = 2
+        self.finish_self_out = False
+        self.manor_report_batches = 0
+        self.manor_report_cells = 0
+        self.color = 1
+        self.last_px = (80, 80)
+        self.level = 1
+        self.magic_active = {}
+        self.manor_id = 1
+        self.outbox = []
+        self.trail = []
+        self.trail_set = set()
+        # 绑定真实方法（掉落等）
+        self._spawn_death_drops = fs.FieldSession._spawn_death_drops.__get__(self, FakeSess)
+        self._credit_kill = fs.FieldSession._credit_kill.__get__(self, FakeSess)
+        self._pvp_kill = fs.FieldSession._pvp_kill.__get__(self, FakeSess)
+        self.on_enemy_killed = fs.FieldSession.on_enemy_killed.__get__(self, FakeSess)
+        self.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(self, FakeSess)
+
+    def magic_score_bonus(self, kind):
+        return 0
+
+    def magic_drop_bonus(self):
+        return 0
+
+    # ---- C2F #12 上报用 ----
+    def _feed_manor(self, cells):
+        """cells: [(x, y, op)] → 走真实 C2F #12 处理器。"""
+        payload = bytes([12, len(cells)]) + b"".join(bytes([x, y, op]) for (x, y, op) in cells)
+        fs.FieldSession._handle_field_payload(self, payload)
+
+    def send_field(self, m):
+        self.sent.append(m)
+
+    def _finish_match(self, t, self_out=False):
+        self.fin.append((t, self_out))
+
+    def broadcast(self, *a, **k):
+        pass
+
+
+def clean():
+    fs.SESSIONS.clear()
+    fs.MATCH.reals.clear()
+    fs.MATCH.teams_out.clear()
+    fs.MATCH.ai_dead_until.clear()
+    fs.AI_DEAD.clear()
+
+
+# case 1: 全歼敌队（B/C 全员在死亡表）→ 两队出局 → A 队两真人完胜结算
+clean()
+s1, s2 = FakeSess(1, 0), FakeSess(4, 0)
+fs.SESSIONS[("x", 1)] = s1
+fs.SESSIONS[("x", 2)] = s2
+fs.MATCH.reals[1] = s1
+fs.MATCH.reals[4] = s2
+for oid in (2, 5, 3, 6):
+    fs.MATCH.ai_dead_until[oid] = 10 ** 18
+fs.eval_teams_out()
+assert fs.MATCH.teams_out == {1, 2}, fs.MATCH.teams_out
+assert fs.territory_score(1) == 0 and fs.territory_score(2) == 0, "出局清地"
+assert s1.fin == [(2, False)] and s2.fin == [(2, False)], (s1.fin, s2.fin)
+assert sum(1 for m in s1.sent if m[0] == 16) == 2 and sum(1 for m in s2.sent if m[0] == 16) == 2  # 两条 #16 横幅
+print("case1 OK  (全歼 -> 双方都收到完胜结算)")
+
+# case 2: 己方（唯一真人队）全灭且场上无其他真人 → 立即失败结算，不等 AI 互殴到时间到
+clean()
+s1, s2 = FakeSess(1, 0, dead=True), FakeSess(4, 0, dead=True)
+fs.SESSIONS[("x", 1)] = s1
+fs.SESSIONS[("x", 2)] = s2
+fs.MATCH.reals[1] = s1
+fs.MATCH.reals[4] = s2
+fs.eval_teams_out()
+assert fs.MATCH.teams_out == {0}, fs.MATCH.teams_out
+assert s1.fin == [(2, True)] and s2.fin == [(2, True)], (s1.fin, s2.fin)
+print("case2 OK  (己方出局 -> 立即失败结算)")
+
+# case 3: 出局判定本身（真人+占位AI混合）；还有别的真人活着 -> 不提前结算
+clean()
+a1 = FakeSess(1, 0)
+b1 = FakeSess(2, 1, dead=True)
+fs.SESSIONS[("x", 1)] = a1
+fs.SESSIONS[("x", 2)] = b1
+fs.MATCH.reals[1] = a1
+fs.MATCH.reals[2] = b1
+fs.MATCH.ai_dead_until[5] = 10 ** 18  # B2 占位 AI 死 + B1 真人死 => B 出局
+fs.eval_teams_out()
+assert fs.MATCH.teams_out == {1}, fs.MATCH.teams_out
+assert b1.fin == [] and a1.fin == [], (b1.fin, a1.fin)
+print("case3 OK  (真人+AI 混合出局判定；他真人存活 -> 暂不结算)")
+
+# case 4: 真人坑位的 @ENEMYOUT 必须被忽略（防"A1 假人夺舍"）
+clean()
+a1 = FakeSess(1, 0)
+fs.MATCH.reals[1] = a1
+fs.SESSIONS[("x", 1)] = a1
+fs.FieldSession.on_enemy_killed(a1, 1)
+fs.FieldSession.on_enemy_killed(a1, 99)  # 非法 oid
+assert fs.MATCH.ai_dead_until == {}, fs.MATCH.ai_dead_until
+assert fs.AI_DEAD == set()
+print("case4 OK  (真人坑位/非法 oid 的 ENEMYOUT 被忽略)")
+
+# case 5: 水晶抢夺仲裁（近者优先；覆盖次优先；同距取 oid 小）
+clean()
+p1 = FakeSess(1, 0)
+p2 = FakeSess(4, 0)
+p1.last_px = (10, 10)
+p2.last_px = (12, 10)
+fs.SESSIONS[("x", 1)] = p1
+fs.SESSIONS[("x", 2)] = p2
+fs.MATCH.reals[1] = p1
+fs.MATCH.reals[4] = p2
+fs.MATCH.exp_units[1000] = (13, 10)   # p1 距离 3，p2 距离 1 → p2 更近
+# 修改 take/claim 依赖：last_px 已备；TERRITORY 无需覆盖（都在 PICK_EXP_RANGE 内）
+p1.take_exp_unit = lambda uid, cx, cy: p1.sent.append(("take", uid))
+p2.take_exp_unit = lambda uid, cx, cy: p2.sent.append(("take", uid))
+p1.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(p1, FakeSess)
+p2.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(p2, FakeSess)
+fs.check_exp_pickups()
+assert p2.sent == [("take", 1000)] and p1.sent == [], (p1.sent, p2.sent)
+print("case5 OK  (水晶仲裁：近者 p2 获得)")
+
+# case 6: 己方占位 AI 的死亡上报（同队）→ 只登记死亡，不记击杀
+clean()
+a2 = FakeSess(1, 0)
+fs.MATCH.reals[1] = a2
+fs.SESSIONS[("x", 1)] = a2
+fs.FieldSession.on_enemy_killed(a2, 4)   # oid4 = A2 占位 AI（同队）
+assert 4 in fs.MATCH.ai_dead_until, fs.MATCH.ai_dead_until
+assert fs.AI_DEAD == {4}
+print("case6 OK  (己方 AI 死亡：登记死亡但不记击杀)")
+
+# case 7: 初始领地按队内成员平摊（13x13=169 → 85/84）
+fs.territory_reset()
+for (a, b) in fs.TEAM_MEMBER_OIDS:
+    ca, cb = fs.member_area(a), fs.member_area(b)
+    assert ca + cb == 169, (a, b, ca, cb)
+    assert abs(ca - cb) <= 1, (a, b, ca, cb)
+print("case7 OK  (初始领地按成员平摊 85/84)")
+
+# case 8: 排行榜条目 = 每人一条（director=本人 objectID）
+clean()
+fs.MATCH.exp_units.clear()
+s1, s2 = FakeSess(1, 0), FakeSess(4, 0)
+s1.kill_score, s2.combo_score = 400, 33
+fs.SESSIONS[("x", 1)] = s1
+fs.SESSIONS[("x", 2)] = s2
+fs.MATCH.reals[1] = s1
+fs.MATCH.reals[4] = s2
+fs.broadcast_score()
+assert len(s1.sent) == 1 and len(s2.sent) == 1
+print("case8 OK  (排行榜按人广播 #14)")
+
+# case 9: 成员级结算（两个真人分别落位；playerRank 0/1；队分=成员和排序）
+clean()
+fs.territory_reset()
+a1, a2 = FakeSess(1, 0), FakeSess(4, 0)
+a1.kill_score = 400
+a2.kill_score, a2.combo_score = 200, 33
+a2.finish_self_out = True   # A2 视角：己方出局（测 playerRank/名次）
+fs.MATCH.reals[1] = a1
+fs.MATCH.reals[4] = a2
+import tempfile, pathlib, json as _json
+fs.SAVE_DIR = pathlib.Path(tempfile.mkdtemp(prefix="field7_smoke_a1_"))
+fs.FieldSession._finish_commit(a1)
+d1 = _json.loads((fs.SAVE_DIR / "field_result_0.json").read_text("utf-8"))
+t0 = d1["teams"][0]
+assert [m["object_id"] for m in t0] == [1, 4], t0
+assert d1["playerRank"] == 0 and d1["teamRank"] == 0, (d1["playerRank"], d1["teamRank"])
+assert d1["areaScore"] >= 84
+assert t0[0]["all_score"] > 400 and t0[1]["all_score"] > 200
+# a2 视角（self_out=True）：队伍分排序应把 A 挪到最后 + playerRank=1
+fs.SAVE_DIR = pathlib.Path(tempfile.mkdtemp(prefix="field7_smoke_a2_"))
+fs.FieldSession._finish_commit(a2)
+d2 = _json.loads((fs.SAVE_DIR / "field_result_0.json").read_text("utf-8"))
+assert d2["playerRank"] == 1, d2["playerRank"]
+assert [m["object_id"] for m in d2["teams"][-1]] == [1, 4], d2["teams"]
+print("case9 OK  (成员级结算：双真人各自落位/个人分/出局挪位)")
+
+# case 10: 同队重复上报 → 保持"首次上报者"（生产者）；敌队可覆盖、可夺回
+clean()
+fs.territory_reset()
+p1, p2, e1 = FakeSess(1, 0), FakeSess(4, 0), FakeSess(2, 1)
+p1.color, p2.color, e1.color = fs.TEAM_COLORS[0], fs.TEAM_COLORS[0], fs.TEAM_COLORS[1]
+idx = 106 * fs.MANOR_W + 43
+p1._feed_manor([(43, 106, 1)])
+assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
+p2._feed_manor([(43, 106, 1)])          # 队友迟到重复 → 不翻转
+assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
+e1._feed_manor([(43, 106, 1)])          # 敌队占领 → 翻转
+assert fs.TERRITORY_OWNER[idx] == 2, fs.TERRITORY_OWNER[idx]
+p1._feed_manor([(43, 106, 1)])          # 夺回 → 翻转回来
+assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
+print("case10 OK  (同队重复上报保持生产者；敌队覆盖/夺回正常)")
+
+# case 11: @SELFOUT <killer> → 击杀者记分；无参数（旧客户端/自杀）→ 不记分
+clean()
+fs.territory_reset()
+victim, killer = FakeSess(1, 0), FakeSess(2, 1)
+fs.MATCH.reals[1] = victim
+fs.MATCH.reals[2] = killer
+fs.FieldSession._handle_field_payload(victim, b"\x07@SELFOUT 2")
+assert victim.dead is True
+assert killer.battle_kills == {1: 1}, killer.battle_kills
+assert killer.kill_count == 1 and killer.kill_score == fs.KILL_PRIZE, (killer.kill_count, killer.kill_score)
+victim2 = FakeSess(4, 0)
+fs.MATCH.reals[4] = victim2
+fs.FieldSession._handle_field_payload(victim2, b"\x07@SELFOUT")
+assert victim2.dead is True and killer.battle_kills == {1: 1}
+print("case11 OK  (@SELFOUT <killer> 记分 / 无参不记分)")
+
+# case 12: @ENEMYOUT <oid> <killer> → 记分归 killer（而非上报者）；无 killer 参数兼容旧行为
+clean()
+fs.MATCH.ai_dead_until.clear()
+reporter, mate = FakeSess(1, 0), FakeSess(4, 0)
+fs.MATCH.reals[1] = reporter
+fs.MATCH.reals[4] = mate
+fs.FieldSession.on_enemy_killed(reporter, 2, 4)     # 击杀者=队友 oid4
+assert mate.battle_kills == {2: 1} and reporter.battle_kills == {}, (mate.battle_kills, reporter.battle_kills)
+fs.FieldSession.on_enemy_killed(reporter, 3)        # 旧客户端（无 killer）→ 记给上报者
+assert reporter.battle_kills == {3: 1}, reporter.battle_kills
+print("case12 OK  (@ENEMYOUT <oid> <killer> 归属正确 + 旧格式兼容)")
+
+# case 13: PvP 强杀（铁头链路）——击杀方客户端判死上报 @ENEMYOUT <真人> <killer> → 服务端权威执行
+clean()
+fs.territory_reset()
+victim, killer = FakeSess(1, 0), FakeSess(2, 1)
+fs.MATCH.reals[1] = victim
+fs.MATCH.reals[2] = killer
+fs.SESSIONS[("x", 1)] = victim
+fs.SESSIONS[("x", 2)] = killer
+fs.FieldSession.on_enemy_killed(killer, 1, 2)      # killer 的客户端上报：受害者 1、击杀者 2
+assert victim.dead is True, victim.dead
+assert killer.battle_kills == {1: 1} and killer.kill_score == fs.KILL_PRIZE, (killer.battle_kills, killer.kill_score)
+# 受害者收到 #3（含 killer），击杀方**不**收（防二次死亡）
+assert any(m[0] == 3 for m in victim.sent), victim.sent
+assert not any(m[0] == 3 for m in killer.sent), killer.sent
+# case 14: 受害方随后补报 @SELFOUT（本地死亡回调）→ 去重忽略
+n_kills_before = killer.kill_count
+fs.FieldSession._handle_field_payload(victim, b"\x07@SELFOUT 2")
+assert victim.dead is True and killer.kill_count == n_kills_before, (victim.dead, killer.kill_count)
+print("case13/14 OK  (PvP 强杀 + SELFOUT 去重)")
+
+# case 15: 铁头（Magic7）服务端碰撞判死
+clean()
+fs.territory_reset()
+k = FakeSess(1, 0)
+v = FakeSess(2, 1)
+fs.MATCH.reals[1] = k
+fs.MATCH.reals[2] = v
+fs.SESSIONS[("x", 1)] = k
+fs.SESSIONS[("x", 2)] = v
+k.last_px = (10, 10)
+v.last_px = (11, 10)
+k.magic_active[7] = (fs.now_ms() + 5000, 0, 0, 0, 0)
+fs.check_concrete_kills()
+assert v.dead is True, v.dead
+assert k.battle_kills == {2: 1} and k.kill_score == fs.KILL_PRIZE, (k.battle_kills, k.kill_score)
+assert any(m[0] == 3 for m in v.sent), v.sent
+# 队友不杀
+v2 = FakeSess(4, 0)
+fs.MATCH.reals[4] = v2
+fs.SESSIONS[("x", 3)] = v2
+v2.last_px = (10, 11)
+fs.check_concrete_kills()
+assert v2.dead is False
+# 盾过期 → 不再击杀
+k.magic_active[7] = (fs.now_ms() - 1, 0, 0, 0, 0)
+v3 = FakeSess(5, 1)
+fs.MATCH.reals[5] = v3
+fs.SESSIONS[("x", 4)] = v3
+v3.last_px = (10, 11)
+fs.check_concrete_kills()
+assert v3.dead is False
+print("case15 OK  (铁头服务端碰撞：敌队死/队友不杀/过期无效)")
+
+# case 16: 铁头对 AI 同样生效
+clean()
+fs.territory_reset()
+k = FakeSess(1, 0)
+fs.MATCH.reals[1] = k
+fs.SESSIONS[("x", 1)] = k
+fs.AI_POS[2] = (11, 10)                    # B1 占位 AI
+k.last_px = (10, 10)
+k.magic_active[7] = (fs.now_ms() + 5000, 0, 0, 0, 0)
+fs.check_concrete_kills()
+assert 2 in fs.MATCH.ai_dead_until, fs.MATCH.ai_dead_until
+assert k.battle_kills == {2: 1} and k.kill_score == fs.KILL_PRIZE, (k.battle_kills, k.kill_score)
+print("case16 OK  (铁头对 AI：撞上即死 + 击杀者记分)")
+
+# case 17: Magic9 固化（服务端）：轨迹闭环 → 领地归施法者 + #17 回发本机
+clean()
+fs.territory_reset()
+s = FakeSess(1, 0)
+fs.MATCH.reals[1] = s
+fs.SESSIONS[("x", 1)] = s
+ring = []
+for x in range(30, 40):
+    ring.append((x, 30))
+for y in range(31, 40):
+    ring.append((39, y))
+for x in range(38, 29, -1):
+    ring.append((x, 39))
+for y in range(38, 30, -1):
+    ring.append((30, y))
+s.trail = list(ring)
+s.trail_set = set(y * fs.MANOR_W + x for (x, y) in ring)
+s.outbox = []
+fs.FieldSession._cast_solidify(s)
+i = 35 * fs.MANOR_W + 35
+assert fs.TERRITORY_OWNER[i] == 1, fs.TERRITORY_OWNER[i]
+assert fs.TERRITORY[i] != 0xFF
+assert s.trail == [] and s.trail_set == set()
+print("case17 OK  (Magic9 服务端固化：闭环变领地 + 归属施法者；视觉走客户端补丁)")
+
+# case 18: 水晶归属——"本队领地覆盖"优先于"敌人仅路过更近"
+clean()
+fs.territory_reset()
+a = FakeSess(1, 0)
+b = FakeSess(2, 1)
+fs.SESSIONS[("x", 1)] = a
+fs.SESSIONS[("x", 2)] = b
+fs.MATCH.reals[1] = a
+fs.MATCH.reals[2] = b
+i18 = 40 * fs.MANOR_W + 40
+fs.TERRITORY[i18] = (0 << 4) | fs.TEAM_COLORS[0]
+fs.TERRITORY_OWNER[i18] = 1
+a.last_px = (30, 30)          # a（队0）远，但该格属其领地覆盖
+b.last_px = (41, 40)          # b（队1）近，但无覆盖
+fs.MATCH.exp_units[1000] = (40, 40)
+a.take_exp_unit = lambda uid, cx, cy: a.sent.append(("take", uid))
+b.take_exp_unit = lambda uid, cx, cy: b.sent.append(("take", uid))
+fs.check_exp_pickups()
+assert a.sent == [("take", 1000)] and b.sent == [], (a.sent, b.sent)
+print("case18 OK  (水晶：本队领地覆盖优先于敌人仅路过)")
+
+# case 19: team-split 开关（默认同队；开=一人一队，便于测真人互杀）
+assert fs._real_slot_order() == fs.REAL_SLOT_ORDER, fs._real_slot_order()
+fs.TEAM_SPLIT = True
+assert fs._real_slot_order() == fs.REAL_SLOT_ORDER_SPLIT == (1, 2, 3, 4, 5, 6)
+fs.TEAM_SPLIT = False
+print("case19 OK  (team-split 开关：默认同队 / 开=一人一队)")
+
+# case 20: World roster 读取（新局按名单分配；过期回退）
+import tempfile, pathlib, json as _j
+fs.SAVE_DIR = pathlib.Path(tempfile.mkdtemp(prefix="field7_roster_"))
+(fs.SAVE_DIR / "match_roster.json").write_text(
+    _j.dumps({"ts": fs.epoch_ms(), "slots": {"1": 111, "4": 222}}), "utf-8")
+assert fs.load_match_roster() == {1: 111, 4: 222}, fs.load_match_roster()
+(fs.SAVE_DIR / "match_roster.json").write_text(
+    _j.dumps({"ts": fs.epoch_ms() - 999999, "slots": {"1": 111}}), "utf-8")
+assert fs.load_match_roster() == {}, "过期应回退"
+print("case20 OK  (World roster 读取 / 过期回退)")
+
+# case 21: 踢人消息构造（World CNotifyKick / Field NotifyFieldKick；type=43=eVRT_ServerOverload）
+import server.responses as _rs
+assert _rs.KICK_TYPE_SERVER_OVERLOAD == 43
+assert bytes([10]) + (43).to_bytes(2, "little") == _rs.build_notify_field_kick()
+_w = _rs.build_notify_kick()
+assert _w.endswith((43).to_bytes(2, "little")) and _w[-2] != 10, _w.hex()
+print("case21 OK  (踢人消息: World CNotifyKick / Field #10 NotifyFieldKick, type=43)")
+
+# case 22: 真人 ctx 队伍改写（A1/B1 颜色与排行榜分组；2026-10-09 修）
+_c = _rs.build_player_contex(account_id=123, name="P", team_id=1)
+assert int.from_bytes(_c[_rs.SPC_TEAM_ID:_rs.SPC_TEAM_ID + 4], "little") == 1
+for _team in (0, 1, 2):
+    _p = fs.ctx_with_team(_c, _team)
+    assert int.from_bytes(_p[_rs.SPC_TEAM_ID:_rs.SPC_TEAM_ID + 4], "little") == _team + 1, _team
+    assert len(_p) == len(_c)
+assert fs.ctx_with_team(b"", 2) == b""            # 空 ctx 不炸
+print("case22 OK  (ctx 队伍改写: A/B/C -> team_id 1/2/3)")
+
+# case 23: Field↔World 状态文件时钟口径（epoch ms，不被 32 位截断；2026-10-09 修）
+import server.world_server as _ws
+assert fs.epoch_ms() > 10 ** 12, fs.epoch_ms()          # 完整 epoch（now_ms 是 32 位截断）
+_ws.FIELD_STATE_PATH = fs.SAVE_DIR / "field_state.json"
+_ws.FIELD_STATE_PATH.write_text(
+    _j.dumps({"ts": fs.epoch_ms(), "busy": True, "accounts": [111]}), "utf-8")
+assert _ws._field_busy() == (True, {111}), _ws._field_busy()
+_ws.FIELD_STATE_PATH.write_text(
+    _j.dumps({"ts": fs.epoch_ms() - 999999, "busy": True, "accounts": [111]}), "utf-8")
+assert _ws._field_busy() == (False, set()), "过期应回退（不再把对局中误判为空闲）"
+print("case23 OK  (Field<->World 状态文件: epoch ms 口径一致, busy 正确)")
+
+print("ALL OK")

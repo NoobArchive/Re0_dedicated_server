@@ -32,6 +32,7 @@ from .responses import (build_answer_join_room_succeed, build_notify_player_crea
                         build_notify_player_kill,
                         build_item_entry,
                         build_notify_player_move_to, build_notify_player_stop, SPC_SIZE,
+                        SPC_TEAM_ID,
                         build_notify_field_kick,
                         build_notify_player_destroy,
                         build_notify_team_out, build_notify_property_change,
@@ -221,7 +222,7 @@ def load_match_roster():
         d = json.loads(p.read_text("utf-8"))
     except (OSError, ValueError):
         return {}
-    if now_ms() - int(d.get("ts", 0)) > 60000:
+    if epoch_ms() - int(d.get("ts", 0)) > 60000:
         return {}
     out = {}
     for k, v in (d.get("slots") or {}).items():
@@ -244,7 +245,7 @@ def write_field_state():
     try:
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
         SAVE_DIR.joinpath("field_state.json").write_text(
-            json.dumps({"ts": now_ms(), "busy": bool(active), "accounts": active}), "utf-8")
+            json.dumps({"ts": epoch_ms(), "busy": bool(active), "accounts": active}), "utf-8")
     except OSError:
         pass
 
@@ -603,6 +604,21 @@ def load_field_contex(account: int) -> bytes:
         pass
     return b""
 
+
+def ctx_with_team(ctx: bytes, team: int) -> bytes:
+    """把存档 SPlayerContex 的 `SPC_TEAM_ID` 改写为 `team+1`（与占位 AI 的 `team_id=_t+1` 同口径）。
+
+    ★2026-10-09 修：存档 ctx 由 World 在**登录时**生成（此刻未知分到哪队）→ `SPC_TEAM_ID` 恒为 1；
+    而 `#2` 对真人**整份下发该 ctx**（`build_notify_player_create` 在 `player_data!=b""` 时忽略传入的
+    `team_id`）→ 客户端 `CGameScene:GetPlayerInfo(o).m_nManorID` 对所有真人都读成 1 → 颜色算成 A 队色、
+    排行榜把真人并进 A 队（A 队显示 3 人分）。按实际坑位重写此字段即可根治。
+    """
+    if len(ctx) < SPC_TEAM_ID + 4:
+        return ctx
+    cb = bytearray(ctx)
+    cb[SPC_TEAM_ID:SPC_TEAM_ID + 4] = (team + 1).to_bytes(4, "little")
+    return bytes(cb)
+
 # 所有活动会话（用于广播移动）
 SESSIONS: dict[tuple[int, tuple], "FieldSession"] = {}   # key = (conv, addr)：conv 是房间级、endpoint 区分客户端
 
@@ -714,6 +730,15 @@ F2C_NATIVE_ANSWER_JOIN_ROOM_SUCCEED = 1
 
 def now_ms() -> int:
     return int(time.time() * 1000) & 0xFFFFFFFF
+
+
+def epoch_ms() -> int:
+    """完整 epoch 毫秒（**不截断**）——与 World 互通的落盘时间戳必须用它。
+
+    `now_ms()` 为内部计时做了 32 位截断（约 49.7 天回绕），直接写进 `field_state.json` /
+    与他人比较会与 World 的 `time.time()*1000`（64 位）差出量级 → 被误判"过期"。
+    """
+    return int(time.time() * 1000)
 
 
 class FieldSession:
@@ -1555,6 +1580,9 @@ class FieldSession:
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
             write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
             ctx = load_field_contex(account)
+            # ★修正队伍归属（2026-10-09）：见 `ctx_with_team` 注释。踩坑：`#2` 对真人整份下发存档 ctx，
+            #   里面的 team 字段恒为 1 → 真人全被判成 A 队（颜色/排行榜）。
+            ctx = ctx_with_team(ctx, team)
             self._ctx = ctx
             equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
             # 主动技能：ctx +18 = skillID, +174 = skillMaxLevel
