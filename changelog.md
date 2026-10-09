@@ -54,6 +54,21 @@
 
 ---
 
+## 2026-10-09 — 团战开局后不再收人 + 无空位踢人提示〔`59764ea`〕
+
+- 背景：预备窗 + roster 已能让同批真人**同时进场** → 不再需要"第二位进场顶替同队 AI"的旧行为。
+- **Field 准入（`C2F #0` 进场时）**：**名单内（World roster）/ 本局进过（`MATCH.account_slot`）/ 同账号重连** → 放行；
+  否则（**开局后新人** / **爆满溢出**）→ 发 `F2C #10 CNotifyFieldKick(0xA00E)` 拒绝
+  （客户端弹"玩家太多了，服务器已经爆满啦>_<||| 请稍后尝试重新进入游戏~"并断开）。**弃用顶替 AI**。
+- **World 爆满拒绝**：预备窗结束时 roster 只填 `len(order)=6` 个坑；**超出队列**的客户端不写进名单，
+  改收 `CNotifyKick(0xA00E)`（World Lua `#2`）→ 同样弹提示 + 断开。
+- 新增构造器：`responses.build_notify_kick()` / `build_notify_field_kick()` + `KICK_TYPE_SERVER_FULL=0xA00E`
+  （=`config/string.txt: fuwuqibucunzai` → `dictionary/0.txt`）。冒烟 case21。
+- 实机（用户）确认：`#17 …当前 N 人` → `roster slots={…}` → 两人**同时**收到 `#4` ✓。
+- 遗留：World 不知道 Field 是否在局中（在局中时由 Field 的 `#10` 兜底拒绝）。
+
+---
+
 ## 2026-10-09 — World 预备窗 + roster（同批真人同时进场、名单一次交给 Field）〔`2ee2da6`〕
 
 - **World**：`C2W_START_MATCH_TEAM` 不再"2 秒后单独推 `#4`"，改为进 **预备窗**（`MATCH_PREP_WINDOW=10s`）：
