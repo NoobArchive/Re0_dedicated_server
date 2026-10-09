@@ -1805,11 +1805,13 @@ class FieldSession:
                     else:
                         break
                     res = self.advance((nx, ny))
+                    # ★真人同格/对穿 → **双方同死**（用户 2026-10-09 确认）。必须**先于**撞线判定：
+                    #   对方的"当前格"也一定在其 `trail_set` 里（`advance` 把当前格也入轨迹），
+                    #   若先判撞线 → 只杀线主、撞人者活 → 空地正面对撞"随机死一个"（日志实测 TRAIL KILL 抢占 COLLIDE）。
+                    if not self.dead and self._check_player_collide((nx, ny)):
+                        break
                     # ★撞敌方轨迹线 → 线主死（切割击杀；用户 2026-10-09 确认）。判死则本段移动中止。
                     if not self.dead and self._check_trail_kill((nx, ny)):
-                        break
-                    # ★真人同格/对穿 → 双方同死（用户 2026-10-09 确认）。判死则中止移动。
-                    if not self.dead and self._check_player_collide((nx, ny)):
                         break
                     if res and res[0] == "fill":
                         # 服务端算出的新增领地 → 正方形 #17 下发（本机绘制 + 其他人同步）

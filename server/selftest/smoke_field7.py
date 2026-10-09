@@ -523,4 +523,12 @@ assert _sv2[_ws._face_find(_sv2, 4) + 1] == 0
 assert _ws._face_block(_sv2)[:4] == int.from_bytes(_sv2[_ws._FACE_CNT:_ws._FACE_CNT + 4], "little").to_bytes(4, "little")
 print("case29 OK  (表情同类内独占 + 跨类共存 + block 回推)")
 
+# case 30: 移动逐格判定**对撞优先于撞线**（同格时若先判撞线 → 只杀线主 → 空地正面对撞"随机死一个"）
+import pathlib as _pl
+_src = _pl.Path(fs.__file__).read_text(encoding="utf-8")
+_i_coll = _src.find("_check_player_collide((nx, ny))")
+_i_trail = _src.find("_check_trail_kill((nx, ny))")
+assert 0 < _i_coll < _i_trail, ("对撞判定必须先于撞线判定", _i_coll, _i_trail)
+print("case30 OK  (移动逐格: 对撞优先于撞线)")
+
 print("ALL OK")
