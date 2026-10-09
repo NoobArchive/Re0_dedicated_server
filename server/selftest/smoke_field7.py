@@ -50,6 +50,7 @@ class FakeSess:
         self._credit_kill = fs.FieldSession._credit_kill.__get__(self, FakeSess)
         self._pvp_kill = fs.FieldSession._pvp_kill.__get__(self, FakeSess)
         self.on_enemy_killed = fs.FieldSession.on_enemy_killed.__get__(self, FakeSess)
+        self._kill_broadcast = fs.FieldSession._kill_broadcast.__get__(self, FakeSess)
         self.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(self, FakeSess)
         self.respawn = fs.FieldSession.respawn.__get__(self, FakeSess)
         self._safe_spawn = fs.FieldSession._safe_spawn.__get__(self, FakeSess)
@@ -273,11 +274,10 @@ fs.SESSIONS[("x", 2)] = killer
 fs.FieldSession.on_enemy_killed(killer, 1, 2)      # killer 的客户端上报：受害者 1、击杀者 2
 assert victim.dead is True, victim.dead
 assert killer.battle_kills == {1: 1} and killer.kill_score == fs.KILL_PRIZE, (killer.battle_kills, killer.kill_score)
-# 受害者收到 #3（含 killer，Die 动画）；击杀方收到 **killer=0 的 destroy**（清轨迹线，2026-10-09 修；
-# 旧版击杀方什么都不收 → 击杀方视角里死者轨迹线残留）
-assert any(m[0] == 3 for m in victim.sent), victim.sent
+# 死亡广播：Die(killer) 发给**所有人**（含击杀方 → 也看得到死亡动画）；清线走延迟的 destroy
 assert any(m == bytes([3, 1, 2]) for m in victim.sent), ("victim 应收 Die(killer=2)", victim.sent)
-assert any(m == bytes([3, 1, 0]) for m in killer.sent), ("killer 应收 destroy(killer=0)", killer.sent)
+assert any(m == bytes([3, 1, 2]) for m in killer.sent), ("killer 也应收 Die(动画)", killer.sent)
+assert fs.MATCH.pending_broadcasts, "应预约延迟 destroy(清尸体/轨迹)"
 # case 14: 受害方随后补报 @SELFOUT（本地死亡回调）→ 去重忽略
 n_kills_before = killer.kill_count
 fs.FieldSession._handle_field_payload(victim, b"\x07@SELFOUT 2")
@@ -462,5 +462,21 @@ _v2.trail_set = {9}
 _k._pvp_kill(_v2)
 assert not _v2.trail_set, "死后应清轨迹（防残留格被踩误杀）"
 print("case25 OK  (重生重写队伍归属 team=B + 死亡/重生清轨迹)")
+
+# case 26: 真人同格对撞 → 双方同死（互杀）
+fs.MATCH.reals.clear(); fs.SESSIONS.clear()
+_a = FakeSess(1, 0); _b = FakeSess(2, 1)
+fs.MATCH.reals[1] = _a; fs.MATCH.reals[2] = _b
+fs.SESSIONS[("x", 1)] = _a; fs.SESSIONS[("x", 2)] = _b
+_a.last_px = (50, 50); _b.last_px = (50, 50)
+fs.check_collide_kills()
+assert _a.dead and _b.dead, (_a.dead, _b.dead)
+assert _a.battle_kills.get(2) == 1 and _b.battle_kills.get(1) == 1, (_a.battle_kills, _b.battle_kills)
+_b.last_px = (10, 10)                                     # 不同格 → 不触发
+_a.dead = False; _b.dead = False
+fs.check_collide_kills()
+assert not _a.dead and not _b.dead
+fs.MATCH.reals.clear(); fs.SESSIONS.clear()
+print("case26 OK  (真人同格对撞 → 双方同死/互杀)")
 
 print("ALL OK")

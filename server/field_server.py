@@ -62,6 +62,7 @@ MANOR_FILL_MAX = 4096     # 单次闭环最多处理的格数
 FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异常，放弃（服务端仅用于分数）
 MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=300000ms）；到点 → 结算(类型0)
 FINISH_GRACE_MS = 1600    # 结算宽限：收到结束信号后等这么久，让客户端最后一批 C2F #12 领地格送达（防"最后一圈"漏结算）
+DEATH_CLEAR_MS = 700      # 死亡后多久补发 #3(killerID=0)：Die 动画放完再清尸体/轨迹/领地（2026-10-09）
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -266,6 +267,7 @@ class Match:
         self.roster: dict[int, int] = {}             # ★World 预备窗名单 {Field坑位oid: 账号}（2026-10-09）
         self.account_slot: dict[int, int] = {}       # ★本局 账号→坑位（重连复用；2026-10-09）
         self.teams_out: set[int] = set()             # ★Match 级出局队伍（唯一权威；2026-10-08 第7轮）
+        self.pending_broadcasts: list = []           # ★延迟广播 [(due_ms, payload)]（死亡后清尸体/轨迹；2026-10-09）
         self.started = False
         self.join_ms = 0
 
@@ -296,6 +298,7 @@ def territory_reset():
     MATCH.roster.clear()
     MATCH.account_slot.clear()
     MATCH.teams_out.clear()
+    MATCH.pending_broadcasts.clear()
     MATCH.started = True
     MATCH.join_ms = now_ms()
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
@@ -521,6 +524,27 @@ def check_concrete_kills():
                 continue
             if _dist(_ax, _ay) <= CONCRETE_KILL_RANGE:
                 k.on_enemy_killed(_a_oid, k.object_id)   # 复用 AI 击杀流程（去重/记分/掉落）
+
+
+def check_collide_kills():
+    """★真人**径直对撞**（同一格）→ **双方同时死亡**，各自"击杀"对方（用户 2026-10-09 确认规则）。
+
+    原版：两真人撞在一起（第三方领地 / 空地上）应**双双阵亡**（互杀）。客户端对真人之间的碰撞不判死，
+    故由服务端权威判：用 `last_px`（`C2F #2` 的 pos=当前格）判同格；同队不算；死亡/结算中不算。
+    """
+    reals = [s for s in MATCH.reals.values() if s.joined and not s.finished and not s.dead]
+    for i in range(len(reals)):
+        a = reals[i]
+        for j in range(i + 1, len(reals)):
+            b = reals[j]
+            if a.manor_index == b.manor_index:
+                continue
+            if a.last_px == b.last_px:
+                a._pvp_kill(b)                       # b 死，击杀归 a
+                if not a.dead:
+                    b._pvp_kill(a)                   # a 死，击杀归 b（互杀）
+                log.info("conv=%08x COLLIDE KILL a=%d b=%d cell=%s", a.conv,
+                         a.object_id, b.object_id, a.last_px)
 
 
 def territory_score(manor_index: int) -> int:
@@ -1011,6 +1035,21 @@ class FieldSession:
         self.send_field(build_notify_property_change(16, self.kill_score))
         self._spawn_death_drops(victim_oid, base=base, level=level)
 
+    def _kill_broadcast(self, victim_oid: int, killer_oid: int = 0, skip=None):
+        """死者死亡广播：**先给所有会话发 Die 分支（`killerID≠0`：死亡动画 + 击杀横幅）**，
+        再在 `DEATH_CLEAR_MS` 后补一条 `#3(id,0)`（destroy 分支：`CManor::RemovePlayer` 清尸体/轨迹/领地）。
+
+        背景（2026-10-09 用户实测）：`killerID==0` 是**唯一**会清轨迹线的分支，但**没有死亡动画**；
+        只发它 → 击杀方看着像"直接消失"；只发 `killerID≠0`（Die）→ 轨迹线残留。两段配合才两者兼得。
+        `skip`（受害方本人 `@SELFOUT` 已本地处理）→ 不发 Die，但仍会收到延迟的 destroy 清尸体。
+        """
+        _die = build_notify_player_destroy(victim_oid, killer_oid if killer_oid else 0xFF)
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished and _s is not skip:
+                _s.send_field(_die)
+        MATCH.pending_broadcasts.append(
+            (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0)))
+
     def _pvp_kill(self, victim: "FieldSession"):
         """PvP 强杀（服务端权威，2026-10-08 第 7 轮·续）：victim 判死 + `#3`(除击杀方) + 击杀者记分 + 出局判定。
 
@@ -1025,16 +1064,8 @@ class FieldSession:
         victim.trail.clear()                          # ★死后清轨迹（防"双"残留格被踩 → 误杀；2026-10-09）
         victim.trail_set.clear()
         victim._prev_cell = None
-        # ★轨迹线清理（2026-10-09）：`#3` 的 **killerID==0** 分支才会 `CManor::RemovePlayer`（清轨迹+领地，
-        #   见 docs/field-protocol.md / changelog 00ba84b）；`killerID!=0` 只走 `KilledByPlayer+Die`（动画）。
-        #   原先对**所有**非击杀方一律发 killerID≠0 → 观战/击杀方视角里死者轨迹线**残留**。
-        #   现改为：**死者本人**收 Die 分支（动画 + 本机自行清理），**其余所有人（含击杀方）**收 destroy 分支
-        #   （显式清轨迹线/领地）。击杀方本地若已判死，重复 destroy 一般是幂等的（不再重发 `#2` 即可避免重生崩溃）。
-        _msg_die = build_notify_player_destroy(victim.object_id, self.object_id)
-        _msg_clr = build_notify_player_destroy(victim.object_id, 0)
-        for _s in list(SESSIONS.values()):
-            if _s.joined and not _s.finished:
-                _s.send_field(_msg_die if _s is victim else _msg_clr)
+        # 死亡广播：Die（动画，发给**所有人**含击杀方）+ 延迟 destroy（清尸体/轨迹/领地）——见 `_kill_broadcast`
+        self._kill_broadcast(victim.object_id, self.object_id)
         self._credit_kill(victim.object_id, base=victim.last_px, level=victim.level)
         log.info("conv=%08x PVP KILL victim=%d by=%d", self.conv, victim.object_id, self.object_id)
         eval_teams_out()
@@ -1911,9 +1942,8 @@ class FieldSession:
                 self.trail.clear()                   # ★死后清轨迹（防残留格被踩误杀；2026-10-09）
                 self.trail_set.clear()
                 self._prev_cell = None
-                # #3：有真人击杀者 → 传其 oid；否则哨兵 0xFF（有死亡动画；0 = 直接销毁无动画）
-                self.broadcast(build_notify_player_destroy(self.object_id, killer_oid if killer else 0xFF),
-                               exclude_self=True)
+                # 死亡广播：Die（动画，给别人；本机已本地处理 → skip=self）+ 延迟 destroy（清尸体/轨迹）
+                self._kill_broadcast(self.object_id, killer_oid if killer else 0, skip=self)
                 if killer is not None:
                     killer._credit_kill(self.object_id, base=self.last_px, level=self.level)
                     log.info("conv=%08x SELFOUT killed BY oid=%d (killer kills=%d killScore=%d)",
@@ -2041,9 +2071,19 @@ def main():
             last_exp_chk = now
             check_exp_pickups()
             check_concrete_kills()       # ★铁头（Magic7）服务端碰撞判死（第 7 轮·续）
+            check_collide_kills()        # ★真人同格对撞 → 双方同死（2026-10-09）
             for s in list(SESSIONS.values()):
                 if s.joined and not s.finished:
                     s.check_drop_pickup()
+        # ★延迟死亡清理广播（Die 动画放完后补 #3(id,0) 清尸体/轨迹/领地）
+        if MATCH.pending_broadcasts:
+            _due = [p for p in MATCH.pending_broadcasts if p[0] <= now]
+            if _due:
+                MATCH.pending_broadcasts = [p for p in MATCH.pending_broadcasts if p[0] > now]
+                for s in list(SESSIONS.values()):
+                    if s.joined and not s.finished:
+                        for _p in _due:
+                            s.send_field(_p[1])
         # KCP 状态巡检（诊断"服务端→客户端卡住"）：snd_una==snd_nxt=全部已 ACK；sndbuf/sndq=滞留；
         # rmtwnd=客户端窗口（0=客户端队列满不消费）；rcvq=服务端待消费。
         if now - last_kcpstate >= 2000:
