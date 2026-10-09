@@ -1024,6 +1024,7 @@ class FieldSession:
         victim.respawn_at = now_ms() + REBIRTH_MS
         victim.trail.clear()                          # ★死后清轨迹（防"双"残留格被踩 → 误杀；2026-10-09）
         victim.trail_set.clear()
+        victim._prev_cell = None
         # ★轨迹线清理（2026-10-09）：`#3` 的 **killerID==0** 分支才会 `CManor::RemovePlayer`（清轨迹+领地，
         #   见 docs/field-protocol.md / changelog 00ba84b）；`killerID!=0` 只走 `KilledByPlayer+Die`（动画）。
         #   原先对**所有**非击杀方一律发 killerID≠0 → 观战/击杀方视角里死者轨迹线**残留**。
@@ -1116,6 +1117,7 @@ class FieldSession:
         ctx = ctx_with_team(ctx, self.manor_index)
         self.trail.clear()                          # ★重生清旧轨迹（否则残留不可见"轨迹格"→ 被撞即误杀）
         self.trail_set.clear()
+        self._prev_cell = None                       # ★重生别从旧位置补格（否则跨图"幽灵轨迹"）
         equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
         lvl = ctx[174] if len(ctx) > 174 else 1
         _me = build_notify_player_create(object_id=self.object_id, pos=self.last_px,
@@ -1741,17 +1743,20 @@ class FieldSession:
                 tcx, tcy = (tx // 16) & 0xFF, (ty // 16) & 0xFF
                 self.last_move_cells = (cx, cy, tcx, tcy)
                 sx, sy = cx, cy
-                # 服务端权威：逐格走，维护领地（trail + 自碰消除）
+                # ★轨迹只沿"**上一位置 → 当前位置**"补格；**不朝 target 预走**（2026-10-09 实测）：
+                #   `C2F #2` 的 target 是**滑动目标**（客户端将要去），pos 才是当前格。原来朝 target 逐格预走
+                #   → 凭空生成客户端还没走到的轨迹格 → 对方走位扫过就"远端撞线"，而人根本不在附近。
+                fx, fy = getattr(self, "_prev_cell", None) or (cx, cy)
                 steps = 0
-                while (cx, cy) != (tcx, tcy) and steps < 64:
-                    if tcx > cx:
-                        nx, ny = cx + 1, cy
-                    elif tcx < cx:
-                        nx, ny = cx - 1, cy
-                    elif tcy > cy:
-                        nx, ny = cx, cy + 1
-                    elif tcy < cy:
-                        nx, ny = cx, cy - 1
+                while (fx, fy) != (cx, cy) and steps < 64:
+                    if cx > fx:
+                        nx, ny = fx + 1, fy
+                    elif cx < fx:
+                        nx, ny = fx - 1, fy
+                    elif cy > fy:
+                        nx, ny = fx, fy + 1
+                    elif cy < fy:
+                        nx, ny = fx, fy - 1
                     else:
                         break
                     res = self.advance((nx, ny))
@@ -1763,8 +1768,9 @@ class FieldSession:
                         self.send_manor_fill(res[1])
                         self.check_ai_kills(res[1])
                         self.broadcast_score()
-                    cx, cy = nx, ny
+                    fx, fy = nx, ny
                     steps += 1
+                self._prev_cell = (cx, cy)
                 self.last_px = (sx, sy)   # ★当前格取**消息里的 pos**（=客户端权威坐标）；
                                           #   不能用步进结果 cx,cy —— 客户端"一步"常是**整段滑动**（如 23→119），
                                           #   步进受 64 步上限截断，会把坐标算到 64 格开外（盾/拾取全错，2026-10-08 实证）
@@ -1904,6 +1910,7 @@ class FieldSession:
                 self.respawn_at = now_ms() + REBIRTH_MS
                 self.trail.clear()                   # ★死后清轨迹（防残留格被踩误杀；2026-10-09）
                 self.trail_set.clear()
+                self._prev_cell = None
                 # #3：有真人击杀者 → 传其 oid；否则哨兵 0xFF（有死亡动画；0 = 直接销毁无动画）
                 self.broadcast(build_notify_player_destroy(self.object_id, killer_oid if killer else 0xFF),
                                exclude_self=True)
