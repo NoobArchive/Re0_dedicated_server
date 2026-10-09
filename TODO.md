@@ -54,6 +54,14 @@
   **匿名可执行区**，非 `libShellClient.so` 文件段——Gamma 保护/JIT 区，符号需先定位该匿名段基址）。
   tombstone：`/data/tombstones/tombstone_15`（已 `adb root`，`adb forward tcp:8787 tcp:8787` 已复位）。
   下一步：从 tombstone 完整 maps 定位 `d9bec823` 所属匿名段 → 对照 `native_Gamma/libShellClient.so.i64` 反查。
+  ▸ 2026-10-09 续（已解析 `tombstone_15` 全 3134 个映射）：**`d9bec823` 不属于任何已映射段**
+  （附近 `d99f3000-d9aa3fff` 是 `[anon:Mem_0x10001000]`，下一段从 `da1ba000` 起）→ 崩溃点在**匿名/已解映射段**。
+  ▸ 证据：maps 里出现整套 **`/system/lib/arm/nb/…`**（`nb`=native bridge）+ x86 OAT → 本模拟器（HUAWEI Draco）
+  用 **Intel Houdini 做 ARM→x86 翻译**。现场字节 `de 17 8b 30 b7 ff 50 03 …`、`eax=0xe`、`fault addr 0xe`
+  → 典型**翻译后 x86 代码**里的空指针间接调用。**= 崩溃位于 Houdini 翻译缓存**，无法直接用 IDB 符号化。
+  ▸ 可选路线：① 换**真 ARM 设备/模拟器**复现（PC 会落在 `libShellClient.so` 文件段，IDB 可直接查）；
+  ② 用 Houdini 的 code-cache 映射表（`/data/local/tmp` 下的 houdini 调试接口，工作量大）；
+  ③ 客户端对该路径打补丁/钩子规避。
 - [ ] **★两真人重合同屏 → 双方客户端立刻崩溃**（都不在自己领地、走到同一格将重合时）。
   疑为客户端 native 碰撞处理；**需 `adb logcat -b crash` 堆栈**定位（可能需客户端补丁/或在服务端规避重合）。
 - [ ] 对战表情：出场/击杀/死亡，当前商城页没有正确实现设置，Field 显示的已装备表情也是错误的

@@ -1022,14 +1022,10 @@ class FieldSession:
                 _creditor = _ks
         MATCH.ai_dead_until[oid] = now_ms() + REBIRTH_MS
         AI_DEAD.add(oid)
-        # ★AI 死亡广播（除 skip 外）：
-        #   服务端主动判死（skip=None，如铁头）→ 带 killer 走 **Die 分支（有死亡动画 + 击杀横幅）**；
-        #   客户端上报（skip=上报者，它已本地判死）→ 用 killer=0 的 **destroy 分支**（清幽灵；避开"二次死亡"崩溃）。
-        _killer_id = killer_oid if skip is None else 0
-        _destroy = build_notify_player_destroy(oid, _killer_id)
-        for _s in list(SESSIONS.values()):
-            if _s.joined and not _s.finished and _s is not skip:
-                _s.send_field(_destroy)
+        # ★AI 死亡广播：统一走两段式（Die 动画 + 700ms 后 destroy 清幽灵/轨迹）——`skip`（上报者已本地判死）
+        #   不收 Die 也不收延迟 destroy（避免"二次死亡"）。2026-10-09：原来 skip≠None 时直接发 killerID=0 的
+        #   destroy（无动画）→ 轨迹固化等技能击杀 AI 时观感是"直接清除"（用户实测）。
+        self._kill_broadcast(oid, killer_oid, skip=skip)
         if SLOT_TEAM.get(oid) == _creditor.manor_index:
             # 己方成员死亡（客户端对**任何**非本机死亡都发 @ENEMYOUT）→ 只登记死亡（供出局判定），不记击杀/掉落
             log.info("conv=%08x ENEMYOUT oid=%d 己方成员死亡 → 只登记不记击杀", self.conv, oid)
@@ -1066,7 +1062,7 @@ class FieldSession:
             if _s.joined and not _s.finished and _s is not skip:
                 _s.send_field(_die)
         MATCH.pending_broadcasts.append(
-            (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0)))
+            (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0), skip))
 
     def _pvp_kill(self, victim: "FieldSession"):
         """PvP 强杀（服务端权威，2026-10-08 第 7 轮·续）：victim 判死 + `#3`(除击杀方) + 击杀者记分 + 出局判定。
@@ -2104,7 +2100,8 @@ def main():
                 for s in list(SESSIONS.values()):
                     if s.joined and not s.finished:
                         for _p in _due:
-                            s.send_field(_p[1])
+                            if s is not _p[2]:          # 跳过 skip（该客户端已本地处理，防二次死亡）
+                                s.send_field(_p[1])
         # KCP 状态巡检（诊断"服务端→客户端卡住"）：snd_una==snd_nxt=全部已 ACK；sndbuf/sndq=滞留；
         # rmtwnd=客户端窗口（0=客户端队列满不消费）；rcvq=服务端待消费。
         if now - last_kcpstate >= 2000:

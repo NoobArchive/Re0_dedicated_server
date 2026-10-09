@@ -54,6 +54,19 @@
 
 ---
 
+## 2026-10-09 — 技能击杀（轨迹固化等）也走两段式死亡广播（修"直接清除"）
+
+- **现象**（用户实测）：轨迹固化（Magic9）等技能击杀敌方时，观感仍是**直接清除**（无死亡动画）——历史问题。
+- **根因**：AI / 客户端上报路径（`on_enemy_killed`）当时用的是**单条 `#3(killerID=0)` destroy**（无动画，
+  当年为避开"二次死亡崩溃"），没走新的 `_kill_broadcast` 两段式。
+- **修**：该路径统一 `self._kill_broadcast(oid, killer_oid, skip=skip)`（Die 动画 + 700ms 后 destroy 清幽灵/轨迹）；
+  同时 `MATCH.pending_broadcasts` 条目改为 `(due, payload, skip)`，延迟 destroy **跳过 skip**（该客户端已本地处理，
+  防二次处理/崩溃）。
+- 自测 27 例全过。
+- **崩溃符号化进展**（见 TODO）：`tombstone_15` 全映射解析后确认崩溃 PC **不在任何映射段**；maps 含整套
+  `/system/lib/arm/nb/…`（native bridge）→ 本模拟器用 **Intel Houdini ARM→x86 翻译**，崩溃点在**翻译缓存**，
+  无法直接用 IDB 符号化；路线已记录（真 ARM 设备复现 / Houdini 映射 / 客户端补丁）。
+
 ## 2026-10-09 — 真人同格/对撞判定改逐格（修"擦身不死/随机"）
 
 - **现象**（用户实测）：两真人**第三方领地径直穿过不死**、空地**随机**有时死——5Hz 采样判 `last_px` 同格
