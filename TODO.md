@@ -21,8 +21,13 @@
   遗留：① 满员(6)提前关窗（现固定 10s）；② 名单用 `account_id`（非数字账号待与 Field 口径对齐）；
   ③ `MatchMode`（按模式分边/人数/时长）；④ 名单未列出的坑位=占位 AI（沿用现逻辑，需实机核对）。
 - [x] **开局后不收人 + 无空位踢人提示**（`59764ea`）：Field 进场准入（名单内 / 本局进过 / 重连 → 放行；
-  否则 `#10 NotifyFieldKick(0xA00E)` 拒绝并弃用"顶替 AI"）；World roster 只填 6 坑、溢出收 `CNotifyKick(0xA00E)`。
+  否则 `#10 NotifyFieldKick` 拒绝并弃用"顶替 AI"）；World roster 只填 6 坑、溢出收 `CNotifyKick`。
   实机确认预备窗/名单/同时进场 ✓（`#17 …当前 N 人` → `roster slots={…}` → 同时 `#4`）。
+  ⚠️ 首版 notifyType 填了非法 `0xA00E` → 空文本 + 非 MessageBox（见下条修正）。
+- [x] **踢人提示修正**（`b6bde3b`）：`CKickMsgConfig` = `config/login_err_msg.xml`（type **1..61**，
+  desc=文本ID）；改 `43=eVRT_ServerOverload`（`2000002a`）。**World `CNotifyKick`=MessageBox（首选）**、
+  Field `#10`=HideMsg 气泡+断线（兜底）。Field 落盘 `saves/field_state.json`，World 预备窗结束读它 →
+  对局中/爆满直接 `CNotifyKick(43)` 拒绝（不再让客户端连到 Field 才收 #10）。待实机验证 MessageBox 文案。
 
 ## 2026-10-08（第 7 轮·续：击杀归属落地）
 

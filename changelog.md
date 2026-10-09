@@ -54,6 +54,23 @@
 
 ---
 
+## 2026-10-09 — 踢人提示呈现修正（MessageBox / 正确 notifyType）〔`b6bde3b`〕
+
+- **根因**：`CKickMsgConfig` = 客户端 `config/login_err_msg.xml`（**notifyType 1..61 → desc=dictionary 文本ID**）。
+  上次传 `0xA00E`（那是 `string.txt: fuwuqibucunzai` 的 dictionary id，**不是合法 notifyType**）
+  → `GetErrMsg(0xA00E)` 取不到 → `HideMsg` **空文本**（用户实测：无文本 + 非 MessageBox）。
+- **正确取值**：`43 = eVRT_ServerOverload`（`desc=2000002a` = "服务器当前在线人数已达上限，请稍后重新尝试登陆"）。
+- **呈现方式差异（关键）**：
+  - **World `CNotifyKick`（Lua `#2`）→ `g_App:MessageBox`** ← 这才是图示的 MessageBox 呈现，**首选**；
+  - **Field `#10 CNotifyFieldKick` → `g_App:HideMsg` 气泡 + `ShellCmdClose`**（官方用于反作弊踢人：
+    MessageBox 是断线通用提示 `1c000021`、HideMsg 显示具体原因如 `20000035` 位置移动错误）→ 仅**兜底**。
+- **改法**：新增 `saves/field_state.json`（Field 在进场/结算/会话回收时刷新 `{ts,busy,accounts}`）；
+  **World 预备窗结束时读它** → 对局进行中 / 名额溢出 → 直接给该批客户端发 `CNotifyKick(43)`（**MessageBox**），
+  不再下发 `#4`（避免客户端连到 Field 才被 `#10` 气泡拒，且此时 Field roster 已是上一批的）。
+  已在局账号重连由 Field 的 `MATCH.account_slot` 放行。
+- 构造器改名：`KICK_TYPE_SERVER_OVERLOAD=43`；冒烟 case21。
+- 实机（旧版日志）确认准入逻辑本身正确：`拒绝进场 account=2789419931（roster={1:2606584570}, reals=[1]）→ #10`。
+
 ## 2026-10-09 — 团战开局后不再收人 + 无空位踢人提示〔`59764ea`〕
 
 - 背景：预备窗 + roster 已能让同批真人**同时进场** → 不再需要"第二位进场顶替同队 AI"的旧行为。
