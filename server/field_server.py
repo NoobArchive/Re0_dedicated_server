@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from .kcp import Kcp
+from .logging_setup import setup_logging
 from .responses import (build_answer_join_room_succeed, build_notify_player_create,
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
@@ -1813,8 +1814,11 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=15063)
     ap.add_argument("--log", default="INFO")
+    ap.add_argument("--log-file", default="", help="日志文件路径（默认 logs/field/field_yyyyMMdd_HHmmss.log）")
+    ap.add_argument("--log-dir", default="", help="日志目录（仍用默认文件名）")
     args = ap.parse_args()
-    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log_path = setup_logging("field", args.log, args.log_file, args.log_dir)
+    log.info("日志文件: %s", log_path)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))

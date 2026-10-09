@@ -41,6 +41,7 @@ from .protocol import (
     C2W_ALTER_USE_SKILL, C2W_ALTER_PASSIVE_SKILL, C2W_SET_MUSIC,
 )
 from .playerdb import compress_initial_sync, make_rich_character
+from .logging_setup import setup_logging
 from .responses import (
     build_answer_get_all_record_new, build_answer_query_player_base_data,
     build_answer_rainbow_gold, build_answer_check_enter_room,
@@ -690,9 +691,12 @@ def main():
     ap.add_argument("--field-port", type=int, default=FIELD_PORT)
     ap.add_argument("--field-key", default=FIELD_KEY)
     ap.add_argument("--log", default="INFO")
+    ap.add_argument("--log-file", default="", help="日志文件路径（默认 logs/world/world_yyyyMMdd_HHmmss.log）")
+    ap.add_argument("--log-dir", default="", help="日志目录（仍用默认文件名）")
     args = ap.parse_args()
     FIELD_HOST, FIELD_PORT, FIELD_KEY = args.field_host, args.field_port, args.field_key
-    logging.basicConfig(level=args.log, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log_path = setup_logging("world", args.log, args.log_file, args.log_dir)
+    log.info("日志文件: %s", log_path)
     try:
         asyncio.run(amain(args.host, args.port))
     except KeyboardInterrupt:

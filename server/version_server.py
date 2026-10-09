@@ -19,6 +19,8 @@ import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .logging_setup import setup_logging
+
 log = logging.getLogger("version")
 
 ARGS: argparse.Namespace
@@ -120,8 +122,11 @@ def main():
                     help="对应 assets/filelist_<版本>.r，必须与包内一致")
     ap.add_argument("--apk", default="", help="可选：要下发的 APK 路径")
     ap.add_argument("--log", default="INFO")
+    ap.add_argument("--log-file", default="", help="日志文件路径（默认 logs/version/version_yyyyMMdd_HHmmss.log）")
+    ap.add_argument("--log-dir", default="", help="日志目录（仍用默认文件名）")
     ARGS = ap.parse_args()
-    logging.basicConfig(level=ARGS.log, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log_path = setup_logging("version", ARGS.log, ARGS.log_file, ARGS.log_dir)
+    log.info("日志文件: %s", log_path)
     srv = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
     log.info("version server listening on %s:%d (public %s)", ARGS.host, ARGS.port, ARGS.public_host)
     try:
