@@ -46,6 +46,14 @@
 - [x] **击杀动画+清线两段式 + 真人同格对撞双亡**：`_kill_broadcast`（Die 给所有人含击杀方 → 700ms 后
   补 destroy 清尸体/轨迹/领地）；`check_collide_kills()`（不同队真人同格 → 互杀双亡）。自测 26 例。
   **待实测：击杀方能看到死亡动画；对撞双方同死**。
+  ▸ 2026-10-09：动画 ✔；对撞"擦身不死/随机" → 改 `_check_player_collide`（逐格判同格/对穿），自测 27 例。
+- [ ] **遗留：轨迹固化（Magic9）击杀敌方仍是"直接清除"**（无死亡动画，历史问题）——待查该击杀路径。
+- [ ] **★两真人重合同屏崩溃（native SIGSEGV）符号化**（用户：因已实现撞线杀人，旧复现路径失效，但可先逆向）：
+  崩溃 `signal 11 / SEGV_MAPERR / fault addr 0xe / null deref`，线程 **NativeThread**；
+  bop/bili 两包 PC = `d9bec823` / `d9bcf823`（**同一函数**，基址差 0x20000）；`#00 <unknown>`（PC 落在
+  **匿名可执行区**，非 `libShellClient.so` 文件段——Gamma 保护/JIT 区，符号需先定位该匿名段基址）。
+  tombstone：`/data/tombstones/tombstone_15`（已 `adb root`，`adb forward tcp:8787 tcp:8787` 已复位）。
+  下一步：从 tombstone 完整 maps 定位 `d9bec823` 所属匿名段 → 对照 `native_Gamma/libShellClient.so.i64` 反查。
 - [ ] **★两真人重合同屏 → 双方客户端立刻崩溃**（都不在自己领地、走到同一格将重合时）。
   疑为客户端 native 碰撞处理；**需 `adb logcat -b crash` 堆栈**定位（可能需客户端补丁/或在服务端规避重合）。
 

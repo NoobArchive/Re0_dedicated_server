@@ -51,6 +51,8 @@ class FakeSess:
         self._pvp_kill = fs.FieldSession._pvp_kill.__get__(self, FakeSess)
         self.on_enemy_killed = fs.FieldSession.on_enemy_killed.__get__(self, FakeSess)
         self._kill_broadcast = fs.FieldSession._kill_broadcast.__get__(self, FakeSess)
+        self._collide = fs.FieldSession._collide.__get__(self, FakeSess)
+        self._check_player_collide = fs.FieldSession._check_player_collide.__get__(self, FakeSess)
         self.exp_unit_claim = fs.FieldSession.exp_unit_claim.__get__(self, FakeSess)
         self.respawn = fs.FieldSession.respawn.__get__(self, FakeSess)
         self._safe_spawn = fs.FieldSession._safe_spawn.__get__(self, FakeSess)
@@ -478,5 +480,21 @@ fs.check_collide_kills()
 assert not _a.dead and not _b.dead
 fs.MATCH.reals.clear(); fs.SESSIONS.clear()
 print("case26 OK  (真人同格对撞 → 双方同死/互杀)")
+
+# case 27: 对穿判定（走到对方当前格 / 其刚离开的格 → 双亡）
+fs.MATCH.reals.clear(); fs.SESSIONS.clear()
+_c = FakeSess(1, 0); _d = FakeSess(2, 1)
+fs.MATCH.reals[1] = _c; fs.MATCH.reals[2] = _d
+fs.SESSIONS[("x", 1)] = _c; fs.SESSIONS[("x", 2)] = _d
+_d.last_px = (55, 50); _d._prev_cell = (54, 50)
+_c.last_px = (50, 50)
+assert _c._check_player_collide((55, 50)) is True and _c.dead and _d.dead, "走到对方当前格应双亡"
+_c.dead = False; _d.dead = False
+_d.last_px = (55, 50); _d._prev_cell = (54, 50)   # _pvp_kill 会清 _prev_cell，故重设
+assert _c._check_player_collide((54, 50)) is True, "对穿(对方刚离开的格)应双亡"
+_c.dead = False; _d.dead = False
+assert _c._check_player_collide((10, 10)) is False
+fs.MATCH.reals.clear(); fs.SESSIONS.clear()
+print("case27 OK  (真人同格/对穿对撞 → 双亡; 非同格不触发)")
 
 print("ALL OK")

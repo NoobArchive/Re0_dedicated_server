@@ -540,11 +540,7 @@ def check_collide_kills():
             if a.manor_index == b.manor_index:
                 continue
             if a.last_px == b.last_px:
-                a._pvp_kill(b)                       # b 死，击杀归 a
-                if not a.dead:
-                    b._pvp_kill(a)                   # a 死，击杀归 b（互杀）
-                log.info("conv=%08x COLLIDE KILL a=%d b=%d cell=%s", a.conv,
-                         a.object_id, b.object_id, a.last_px)
+                a._collide(b)
 
 
 def territory_score(manor_index: int) -> int:
@@ -961,6 +957,28 @@ class FieldSession:
                 self._pvp_kill(v)
                 log.info("conv=%08x TRAIL KILL owner=%d by=%d cell=%s (轨迹线切割)",
                          self.conv, v.object_id, self.object_id, cell)
+                return True
+        return False
+
+    def _collide(self, other):
+        """★真人径直对撞（互杀双亡，用户 2026-10-09 确认）：自己与 `other` 各记一次击杀对方的死亡。"""
+        self._pvp_kill(other)
+        if not self.dead:
+            other._pvp_kill(self)
+        log.info("conv=%08x COLLIDE %d<->%d cell=%s", self.conv,
+                 self.object_id, other.object_id, self.last_px)
+
+    def _check_player_collide(self, cell):
+        """★真人同格/对穿 → 双方同死。在 `C2F #2` **逐格移动**时判（比 5Hz 采样可靠：两真人常"擦身"
+        而当前格不同，但走过的格会交叠）。判 `cell` 是否 = 某敌队真人的**当前格**或**刚离开的格**（对穿）。
+        """
+        for _o, v in list(MATCH.reals.items()):
+            if v is self or not v.joined or v.dead or v.finished:
+                continue
+            if v.manor_index == self.manor_index:      # 队友不判
+                continue
+            if cell == v.last_px or cell == getattr(v, "_prev_cell", None):
+                self._collide(v)
                 return True
         return False
 
@@ -1793,6 +1811,9 @@ class FieldSession:
                     res = self.advance((nx, ny))
                     # ★撞敌方轨迹线 → 线主死（切割击杀；用户 2026-10-09 确认）。判死则本段移动中止。
                     if not self.dead and self._check_trail_kill((nx, ny)):
+                        break
+                    # ★真人同格/对穿 → 双方同死（用户 2026-10-09 确认）。判死则中止移动。
+                    if not self.dead and self._check_player_collide((nx, ny)):
                         break
                     if res and res[0] == "fill":
                         # 服务端算出的新增领地 → 正方形 #17 下发（本机绘制 + 其他人同步）
