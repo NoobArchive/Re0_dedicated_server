@@ -13,6 +13,8 @@
   ▸ 完成（`b6a449a`）：`server/logging_setup.py`（stdout + 文件；默认 `logs/<类型>/<类型>_yyyyMMdd_HHmmss.log`；
     `--log-file` / `--log-dir` 可自定义）；三服 `main()` 接线并打印 `日志文件: <路径>`；
     `docs/server-startup.md` §1/§3 已同步（去掉 shell 重定向示例）。
+- [x] **`--team-split` 真人分边开关**（`870c2ab`）：默认同队（A1/A2）；开 `--team-split` / `RE0_TEAM_SPLIT=1`
+  → 一人一队（两人 = A1 vs B1），便于测真人互杀。用户决策：默认同队、开关分边。
 
 ## 2026-10-08（第 7 轮·续：击杀归属落地）
 

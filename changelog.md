@@ -54,6 +54,15 @@
 
 ---
 
+## 2026-10-09 — `--team-split` 开关（真人分边，便于测真人互杀）〔`870c2ab`〕
+
+- 默认保持**同队优先**（两人 = A1/A2 队友）；开 `--team-split`（或环境变量 `RE0_TEAM_SPLIT=1`）→ 占坑顺序改为
+  `(1,2,3,4,5,6)`（**一人一队**）：两人 = **A1 vs B1**，可直接测真人互杀 / 铁头 / 清地。
+- 实现：`REAL_SLOT_ORDER_SPLIT` + `_real_slot_order()`（join 处使用）；启动日志打印 `team-split=…（占坑顺序 …）`。
+- 冒烟 case19。用户决策：**默认同队、开关分边**。
+
+---
+
 ## 2026-10-09 — 服务端自建日志（不再依赖 shell 重定向）〔`b6a449a`〕
 
 - 新增 `server/logging_setup.py`：`setup_logging(kind, level, log_file, log_dir)` → **stdout + 文件**；
