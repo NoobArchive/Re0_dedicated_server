@@ -54,6 +54,22 @@
 
 ---
 
+## 2026-10-09 — 对战表情（商城设置 / Field 按槽位下发 / 同类内独占）
+
+- **Field：表情按槽位下发**（`playerdb.build_field_contex`）：原来只收集 `id!=0` 的条目并**压缩排列**，而客户端
+  `CGameScene:CreatePlayerContex` 是 `tblFaceID[i] = used ? id : 0`（**槽位=存档条目序号**）→ 表情错位。
+  改为 150 槽**按位**输出（`used==1` 才写该槽）。
+- **World `C2W #45 BuyBattleFace`**：写档（获得、`used=0`）→ 回 `#50 CAnswerBuyBattleFace(index,result,cause)`
+  （`result=0` 成功 / `100` 货币不足提示；无经济系统 → 直接获得不扣费）+ `#1` 回推块 10。
+- **World `C2W #46 UseBattleFace`**（`u8 index, u8 kind, u8 used`）：**同类内独占**——`battleface.txt` 的 `nKind`
+  （1=出场 / 2=击杀 / 3=死亡）每类只能装一个；**旧实现是全局独占**（装一个把其它类也关掉）→ 用户"商城设置不对"。
+  写档后用 `#1 NotifyPropertyChanged(block 10)` 回推整块 → 客户端 `CPlayerDB:UpdateFromServer` 刷新 DB/界面。
+- 删除链尾旧 `UseBattleFace` 分支（已被新分支覆盖，全局独占语义废弃）。
+- 自测 **29 例**（新增 case28/29：槽位保序、同类独占/跨类共存、块回推）。
+- 客户端（同轮，见客户端仓库）：`ui_battleface/CWndBattleFaceItem.lua` overlay（点击后本地同步 → 界面即时刷新；
+  即使不打该补丁，`#1` 回推也能刷新）；按 CONTRIBUTING 用**最新包**等长回封 `.r`（5550B）→ MT 打包签名 →
+  安装 `re0_1.3.3_face{,_bili}.apk`（cert `a40da80a…`，仅该 `.r` 变化，已删对应缓存）。
+
 ## 2026-10-09 — 匹配预备窗满员提前关窗
 
 - `_mm_flush_after_window(delay)` 支持显式延迟；`C2W_START_MATCH_TEAM` 中队列达到本场容量

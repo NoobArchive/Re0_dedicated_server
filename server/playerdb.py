@@ -200,13 +200,15 @@ def build_field_contex(buf: bytearray, account_id: int, team_id: int = 1, music_
         passives.append((_pid, _plv))
     passive = passives[0][0] if passives else 0
 
-    # 战斗表情：CBattleFaceData(10)，{u8 id, u8 used}
+    # 战斗表情：CBattleFaceData(10) = {u8 id, u8 used}[150]（条数 u32 @+24，条目 @+28，每个 2 字节）。
+    # ★按**槽位原样**输出 150 个 int8：客户端 `CGameScene:CreatePlayerContex` 就是 `tblFaceID[i]=used?id:0`
+    #   ——**槽位 = 触发场景**（出场/击杀/死亡…），压缩排列会让表情错位（2026-10-09 修）。
     faces = []
     fcnt = int.from_bytes(buf[5993 + 24:5993 + 28], "little")
-    for i in range(min(fcnt, 12)):
-        f = buf[5993 + 28 + i * 2]
-        if f:
-            faces.append(f)
+    for i in range(150):
+        _o = 5993 + 28 + i * 2
+        _fid, _used = buf[_o], buf[_o + 1]
+        faces.append(_fid if (i < fcnt and _fid and _used) else 0)
 
     return build_player_contex(account_id=account_id, name=name, team_id=team_id,
                                head_id=head, equip_id=equip, active_skill=skill,

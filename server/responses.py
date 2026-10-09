@@ -258,6 +258,16 @@ def build_answer_buy_skin(skin_id: int, result: int = 1) -> bytes:
     return encode_frame(b.bytes())
 
 
+def build_answer_buy_battle_face(index: int = 0, result: int = 0, cause: int = 0) -> bytes:
+    """#50 CAnswerBuyBattleFace：u8 index, u8 result, u8 causeIndex。
+
+    客户端 `CAnswerBuyBattleFace:OnNetReply`：`result==100` → 货币不足提示（`nojinbi`/`fenxiangbibuzu`）；
+    否则 → "biaoqinggoumaichenggong" 购买成功提示。**没有** Use 的回复消息（使用靠客户端本地更新 + 存档提交）。
+    """
+    return encode_frame(Buf().u8(W2C_ANSWER_BUY_BATTLE_FACE).u8(index & 0xFF)
+                        .u8(result & 0xFF).u8(cause & 0xFF).bytes())
+
+
 def build_answer_fusion(fusion_id: int, result: int = 1) -> bytes:
     """#56 CAnswerFusion：u32 fusionID, u8 result（1=成功）。"""
     b = Buf()

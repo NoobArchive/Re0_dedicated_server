@@ -35,7 +35,7 @@ from .protocol import (
     C2W_COULD_OPEN_TREASURE_BOX, C2W_OPEN_TREASURE_BOX,
     C2W_UPGRADE_SKILL, C2W_DELOCK_SKILL,
     C2W_RENAME, C2W_CHANGE_HEAD_ICON, C2W_USE_RHYTHM_NOTICE_BAR,
-    C2W_USE_BATTLE_FACE, C2W_ALTER_PLAYER_INFO, C2W_ALTER_FIRST_EVENT,
+    C2W_BUY_BATTLE_FACE, C2W_USE_BATTLE_FACE, C2W_ALTER_PLAYER_INFO, C2W_ALTER_FIRST_EVENT,
     C2W_UPLOAD_PICTURE, C2W_DELETE_PICTURE, C2W_QUERY_PICTURE_DATA,
     C2W_QUERY_FOLLOWEES_RANK, C2W_QUERY_WORLD_RECORD, C2W_QUERY_WORLD_MAX_RECORD,
     C2W_ALTER_USE_SKILL, C2W_ALTER_PASSIVE_SKILL, C2W_SET_MUSIC,
@@ -54,6 +54,7 @@ from .responses import (
     build_notify_upgrade_skill_result, build_answer_unlock_treasure_box,
     build_answer_accelerate_treasure_box, build_get_fragment,
     build_answer_modify_char_name, build_field_info, build_notify_kick, build_answer_change_head_icon,
+    build_answer_buy_battle_face,
     build_answer_upload_jpg_image, build_answer_delete_picture, build_answer_picture_data,
     build_answer_followees_rank, build_answer_world_record, build_answer_world_max_record,
     build_notify_friend_init_data,
@@ -202,8 +203,65 @@ def _persist(account: str, save: bytearray):
         log.warning("persist save failed: %s", e)
 
 
+# ---- 战斗表情（CBattleFaceData @5993：u32 条数 @+24，条目 {u8 id, u8 used}[150] @+28）2026-10-09 ----
+FACE_BASE = 5993
+FACE_MAX = 150
+_FACE_CNT = FACE_BASE + 24
+_FACE_DATA = FACE_BASE + 28
+
+
+def _face_find(save: bytearray, index: int):
+    """表情 `index` 在存档中的**偏移**（未拥有 → None）。"""
+    n = int.from_bytes(save[_FACE_CNT:_FACE_CNT + 4], "little")
+    for i in range(min(n, FACE_MAX)):
+        o = _FACE_DATA + i * 2
+        if save[o] == index:
+            return o
+    return None
+
+
+def _face_add(save: bytearray, index: int):
+    """获得表情（`id=index, used=0`）；已满 → None。"""
+    n = int.from_bytes(save[_FACE_CNT:_FACE_CNT + 4], "little")
+    if n >= FACE_MAX:
+        return None
+    o = _FACE_DATA + n * 2
+    save[o] = index & 0xFF
+    save[o + 1] = 0
+    save[_FACE_CNT:_FACE_CNT + 4] = (n + 1).to_bytes(4, "little")
+    return o
+
+
+# `config/resource/battleface.txt` 的 **nID → nKind**（1=出场 / 2=击杀 / 3=死亡；每类只能装备一个）
+FACE_KINDS = {1: 3, 2: 2, 3: 1, 4: 1, 5: 2, 6: 3, 7: 3, 8: 1, 9: 2, 10: 3, 11: 1, 12: 2}
+
+
+def _face_block(save: bytearray) -> bytes:
+    """CBattleFaceData 块内容（u32 条数 + 条目），供 World `#1 NotifyPropertyChanged` 回推。"""
+    n = int.from_bytes(save[_FACE_CNT:_FACE_CNT + 4], "little")
+    return n.to_bytes(4, "little") + bytes(save[_FACE_DATA:_FACE_DATA + n * 2])
+
+
+def _face_set_used(save: bytearray, index: int, kind: int, used: int) -> bool:
+    """装备/卸下表情；`used=1` 时 **同类（nKind）内独占**（同类其它先卸下）。未拥有则先获得。"""
+    o = _face_find(save, index)
+    if o is None:                                  # 未拥有 → 宽容放行（直接获得）
+        o = _face_add(save, index)
+    if o is None:
+        return False
+    if used:
+        save[o + 1] = 1
+        for _fid, _fk in FACE_KINDS.items():
+            if _fk == kind and _fid != index:
+                _o2 = _face_find(save, _fid)
+                if _o2 is not None:
+                    save[_o2 + 1] = 0
+    else:
+        save[o + 1] = 0
+    return True
+
+
 def build_on_world_connect() -> bytes:
-    # COnWorldConnect: u8 declarationCount = 0
     body = bytes([0])
     return encode_frame(make_packet(W2C_ON_WORLD_CONNECT, body))
 
@@ -515,6 +573,35 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 writer.write(build_answer_join_game(other, tid, 0))
                 await writer.drain()
                 log.info("-> #26 CAnswerJoinGame account=%d team=%d", other, tid)
+            elif msg_id == C2W_BUY_BATTLE_FACE and save is not None:
+                # CBuyBattleFace: u8 index → 回复 #50 AnswerBuyBattleFace(index, result, cause)
+                # （无经济系统：直接获得、不扣费；result=0 成功 / 100 货币不足（客户端提示））
+                idx = body[0] if body else 0
+                result = 0
+                if _face_find(save, idx) is None and _face_add(save, idx) is None:
+                    result = 100                       # 表情位已满（兜底）
+                if result == 0:
+                    _persist(account_id, save)
+                writer.write(build_answer_buy_battle_face(idx, result, 0))
+                if result == 0:
+                    # 同步让客户端拿到新表情（否则商城列表要重登才更新）
+                    writer.write(build_notify_property_changed(10, [(24, _face_block(save))]))
+                await writer.drain()
+                log.info("-> #50 CAnswerBuyBattleFace index=%d result=%d", idx, result)
+            elif msg_id == C2W_USE_BATTLE_FACE and save is not None:
+                # CUseBattleFace: u8 index, u8 type(=nKind), u8 used
+                # ★同类内独占（2026-10-09 修）：battleface.txt 的 nKind（1=出场/2=击杀/3=死亡）每类只能装备一个；
+                #   旧实现是**全局独占**（装一个把其它全关）→ 商城"设置不对"。
+                #   写档后用 `#1 NotifyPropertyChanged(block 10)` 回推整块 → 客户端 `UpdateFromServer` 刷新 DB/界面。
+                idx = body[0] if body else 0
+                kind = body[1] if len(body) >= 2 else 0
+                used = body[2] if len(body) >= 3 else 0
+                if _face_set_used(save, idx, kind, used):
+                    _persist(account_id, save)
+                    writer.write(build_notify_property_changed(10, [(24, _face_block(save))]))
+                    await writer.drain()
+                log.info("-> UseBattleFace index=%d kind=%d used=%d（同类内独占; #1 回推块10）",
+                         idx, kind, used)
             elif msg_id == C2W_USING_SKIN and save is not None:
                 skin_id = int.from_bytes(body[0:2], "little") if len(body) >= 2 else 0
                 data = skin_id.to_bytes(2, "little")
@@ -707,20 +794,6 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 writer.write(build_notify_property_changed(0, [(193, bytes([index]))]))
                 await writer.drain()
                 log.info("-> UseRhythmNoticeBar index=%d (+#1)", index)
-            elif msg_id == C2W_USE_BATTLE_FACE and save is not None:
-                index = body[0] if body else 0
-                b_off = 5993   # CBattleFaceData block10
-                cnt = int.from_bytes(save[b_off + 24:b_off + 28], "little")
-                arr = bytearray()
-                for i in range(cnt):
-                    fid = save[b_off + 28 + i * 2]
-                    used = 1 if fid == index else 0
-                    save[b_off + 28 + i * 2 + 1] = used
-                    arr += bytes([fid, used])
-                block = cnt.to_bytes(4, "little") + bytes(arr)
-                writer.write(build_notify_property_changed(10, [(24, block)]))
-                await writer.drain()
-                log.info("-> UseBattleFace index=%d (+#1)", index)
             elif msg_id == C2W_ALTER_PLAYER_INFO and save is not None:
                 data = bytes([body[0] if len(body) >= 1 else 0,
                               body[1] if len(body) >= 2 else 0,

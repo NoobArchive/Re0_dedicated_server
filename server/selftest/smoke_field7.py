@@ -497,4 +497,30 @@ assert _c._check_player_collide((10, 10)) is False
 fs.MATCH.reals.clear(); fs.SESSIONS.clear()
 print("case27 OK  (真人同格/对穿对撞 → 双亡; 非同格不触发)")
 
+# case 28: 战斗表情——存档按**槽位**取 used==1（不压缩/不错位）+ World 的 buy/use 写档
+import server.world_server as _ws
+from server.playerdb import build_field_contex as _bfc
+_sv = bytearray(9668)
+assert _ws._face_find(_sv, 5) is None
+_ws._face_add(_sv, 5); _ws._face_add(_sv, 9)
+assert int.from_bytes(_sv[_ws._FACE_CNT:_ws._FACE_CNT + 4], "little") == 2
+assert _ws._face_find(_sv, 9) == _ws._FACE_DATA + 2
+_sv[_ws._FACE_DATA + 3] = 1                       # 只装备第 2 条（id=9）
+_ctx = _bfc(_sv, account_id=123)
+assert _ctx[_rs.SPC_FACE + 0] == 0, "未装备槽位应为 0"
+assert _ctx[_rs.SPC_FACE + 1] == 9, "已装备槽位应保序下发"
+print("case28 OK  (战斗表情: 槽位保序 + used==1 才下发 + buy/use 写档)")
+
+# case 29: 表情**同类内独占**（nKind：1=出场 / 2=击杀 / 3=死亡；跨类可共存）
+_sv2 = bytearray(9668)
+_ws._face_set_used(_sv2, 3, 1, 1)                 # kind1 装 3
+_ws._face_set_used(_sv2, 4, 1, 1)                 # kind1 再装 4 → 3 卸下
+assert _sv2[_ws._face_find(_sv2, 3) + 1] == 0 and _sv2[_ws._face_find(_sv2, 4) + 1] == 1
+_ws._face_set_used(_sv2, 2, 2, 1)                 # kind2 装 2 → 4 不受影响
+assert _sv2[_ws._face_find(_sv2, 4) + 1] == 1 and _sv2[_ws._face_find(_sv2, 2) + 1] == 1
+_ws._face_set_used(_sv2, 4, 1, 0)                 # 卸下
+assert _sv2[_ws._face_find(_sv2, 4) + 1] == 0
+assert _ws._face_block(_sv2)[:4] == int.from_bytes(_sv2[_ws._FACE_CNT:_ws._FACE_CNT + 4], "little").to_bytes(4, "little")
+print("case29 OK  (表情同类内独占 + 跨类共存 + block 回推)")
+
 print("ALL OK")
