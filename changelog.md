@@ -54,6 +54,20 @@
 
 ---
 
+## 2026-10-09 — World 预备窗 + roster（同批真人同时进场、名单一次交给 Field）〔`2ee2da6`〕
+
+- **World**：`C2W_START_MATCH_TEAM` 不再"2 秒后单独推 `#4`"，改为进 **预备窗**（`MATCH_PREP_WINDOW=10s`）：
+  窗口结束时**同时**给队列内所有连接下发 `#4 CFieldInfo`，并把名单（Field 坑位 → 账号；顺序按
+  `_mm_policy_order()`：默认同队优先 `(1,4,2,5,3,6)`，`RE0_TEAM_SPLIT` → 一人一队）写入
+  `saves/match_roster.json`；`C2W_STOP_MATCH_TEAM` 会把该连接移出队列。
+- **Field**：新一局开局时 `load_match_roster()` 读该文件（60s 内有效）→ **按名单分配坑位**（`oid` 优先用名单）；
+  名单缺失/过期自动回退旧逻辑。日志：`新局：使用 World roster …` / `按 World roster 分配坑位 N`。
+- 冒烟 case20（名单读取 / 过期回退）。
+- 遗留：① 满员提前关窗（现固定 10s）；② 名单用 `account_id`（数字账号=SDK 账号；非数字账号待与 Field 口径对齐）；
+  ③ 按模式区分分边（`MatchMode` 时再做）；④ 预备窗内"齐人"数（现固定 6 上限用于裁剪？）。
+
+---
+
 ## 2026-10-09 — `--team-split` 开关（真人分边，便于测真人互杀）〔`870c2ab`〕
 
 - 默认保持**同队优先**（两人 = A1/A2 队友）；开 `--team-split`（或环境变量 `RE0_TEAM_SPLIT=1`）→ 占坑顺序改为

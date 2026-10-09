@@ -15,6 +15,11 @@
     `docs/server-startup.md` §1/§3 已同步（去掉 shell 重定向示例）。
 - [x] **`--team-split` 真人分边开关**（`870c2ab`）：默认同队（A1/A2）；开 `--team-split` / `RE0_TEAM_SPLIT=1`
   → 一人一队（两人 = A1 vs B1），便于测真人互杀。用户决策：默认同队、开关分边。
+- [~] **World 预备窗 + roster**（`2ee2da6`）：World 聚合 `MATCH_PREP_WINDOW=10s` → **同时**下发 `#4 CFieldInfo`
+  + 写 `saves/match_roster.json`（`坑位→账号`，策略 `_mm_policy_order()`，支持 `RE0_TEAM_SPLIT`）；
+  Field 新局 `load_match_roster()` **按名单分配坑位**（缺失/过期回退旧逻辑）。冒烟 case20。
+  遗留：① 满员(6)提前关窗（现固定 10s）；② 名单用 `account_id`（非数字账号待与 Field 口径对齐）；
+  ③ `MatchMode`（按模式分边/人数/时长）；④ 名单未列出的坑位=占位 AI（沿用现逻辑，需实机核对）。
 
 ## 2026-10-08（第 7 轮·续：击杀归属落地）
 
