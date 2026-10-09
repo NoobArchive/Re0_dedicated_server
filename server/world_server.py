@@ -301,10 +301,13 @@ def _mm_policy_order():
     return (1, 2, 3, 4, 5, 6) if os.environ.get("RE0_TEAM_SPLIT") else (1, 4, 2, 5, 3, 6)
 
 
-async def _mm_flush_after_window():
-    """预备窗到点：写 roster 文件 + 给队列里每个连接同时下发 `#4 CFieldInfo`。"""
+async def _mm_flush_after_window(delay: "float | None" = None):
+    """预备窗到点：写 roster 文件 + 给队列里每个连接同时下发 `#4 CFieldInfo`。
+
+    `delay` 显式传入时用它（0 = **满员提前关窗**，TODO ①）。
+    """
     global _mm_task
-    await asyncio.sleep(MATCH_PREP_WINDOW)
+    await asyncio.sleep(MATCH_PREP_WINDOW if delay is None else delay)
     _mm_task = None
     queue = dict(_mm_queue)
     _mm_queue.clear()
@@ -491,7 +494,13 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 writer.write(build_answer_start_match_team())
                 await writer.drain()
                 _mm_queue[account_id] = writer
-                if _mm_task is None:
+                _cap = len(_mm_policy_order())
+                if len(_mm_queue) >= _cap and _mm_task is not None:
+                    # ★满员提前关窗（TODO ①）：队列已达本场容量 → 不等满 10s，立即结束预备窗
+                    _mm_task.cancel()
+                    _mm_task = asyncio.create_task(_mm_flush_after_window(0))
+                    log.info("-> #17 预备窗提前结束（已满 %d 人）", len(_mm_queue))
+                elif _mm_task is None:
                     _mm_task = asyncio.create_task(_mm_flush_after_window())
                 log.info("-> #17 CAnswerStartMatchTeam（预备窗 %.0fs 内聚合，当前 %d 人）",
                          MATCH_PREP_WINDOW, len(_mm_queue))

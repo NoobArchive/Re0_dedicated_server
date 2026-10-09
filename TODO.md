@@ -7,6 +7,8 @@
 
 ## 2026-10-09 
 
+- [x] **预备窗满员提前关窗**：`_mm_flush_after_window(delay)` 支持即时关窗；`C2W_START_MATCH_TEAM` 里队列达
+  `len(_mm_policy_order())=6` → cancel 计时器并立即 flush（不必等满 10s）。仅新匹配生效，需重启 World。
 - [x] 服务端自行获取时间创建日志：当前 server-startup.md 中的示例依赖 pwsh Get-Date
   服务端设定为工作目录 /logs/<服务端类型>/<服务端类型>_yyyyMMdd_HHmmss.log
   可以设计为添加参数来自定义日志存储位置，类似更改前的行为，而非仅可重定向 stdout
@@ -18,7 +20,8 @@
 - [~] **World 预备窗 + roster**（`2ee2da6`）：World 聚合 `MATCH_PREP_WINDOW=10s` → **同时**下发 `#4 CFieldInfo`
   + 写 `saves/match_roster.json`（`坑位→账号`，策略 `_mm_policy_order()`，支持 `RE0_TEAM_SPLIT`）；
   Field 新局 `load_match_roster()` **按名单分配坑位**（缺失/过期回退旧逻辑）。冒烟 case20。
-  遗留：① 满员(6)提前关窗（现固定 10s）；② 名单用 `account_id`（非数字账号待与 Field 口径对齐）；
+  遗留：① 满员(6)提前关窗（现固定 10s）→ **已做**（`_mm_flush_after_window(delay=0)`，队列达容量即关窗）；
+  ② 名单用 `account_id`（非数字账号待与 Field 口径对齐）；
   ③ `MatchMode`（按模式分边/人数/时长）；④ 名单未列出的坑位=占位 AI（沿用现逻辑，需实机核对）。
 - [x] **开局后不收人 + 无空位踢人提示**（`59764ea`）：Field 进场准入（名单内 / 本局进过 / 重连 → 放行；
   否则 `#10 NotifyFieldKick` 拒绝并弃用"顶替 AI"）；World roster 只填 6 坑、溢出收 `CNotifyKick`。
