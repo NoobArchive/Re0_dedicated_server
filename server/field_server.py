@@ -195,6 +195,15 @@ TEAM_HALF = 6
 SLOT_TEAM = {1: 0, 2: 1, 3: 2, 4: 0, 5: 1, 6: 2}
 SLOT_IDX = {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 1}
 REAL_SLOT_ORDER = (1, 4, 2, 5, 3, 6)   # 真人优先占坑：先同队 A1/A2，再 B、C（两人=队友 A1/A2）
+REAL_SLOT_ORDER_SPLIT = (1, 2, 3, 4, 5, 6)   # `--team-split`：一人一队优先（两人=A1 vs B1，**便于测真人互杀**）
+TEAM_SPLIT = False                     # 由 `--team-split` 或环境变量 `RE0_TEAM_SPLIT` 打开（2026-10-09）
+
+
+def _real_slot_order():
+    """当前真人占坑顺序：默认同队优先；开 team-split 后一人一队优先。"""
+    return REAL_SLOT_ORDER_SPLIT if TEAM_SPLIT else REAL_SLOT_ORDER
+
+
 AI_SLOTS = (4, 5, 6)             # 未被 REAL_SLOT_ORDER 占用、放占位 AI 的坑位
 
 
@@ -1456,12 +1465,13 @@ class FieldSession:
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
-            # 坑位分配（REAL_SLOT_ORDER 中第一个未被真人占用的**未出局**队伍；不足时复用首个）
+            # 坑位分配（`_real_slot_order()` 中第一个未被真人占用的**未出局**队伍；不足时复用首个）
             _reuse = next((o for o, s in MATCH.reals.items()
                            if s is not self and s.account == account), None)
-            oid = _reuse or next((o for o in REAL_SLOT_ORDER
+            _order = _real_slot_order()
+            oid = _reuse or next((o for o in _order
                                   if o not in MATCH.reals and SLOT_TEAM[o] not in MATCH.teams_out),
-                                 next((o for o in REAL_SLOT_ORDER if o not in MATCH.reals), REAL_SLOT_ORDER[0]))
+                                 next((o for o in _order if o not in MATCH.reals), _order[0]))
             if _reuse:
                 log.info("conv=%08x account=%d 重连 → 复用坑位 %d", self.conv, account, _reuse)
             elif oid in AI_POS or oid in MATCH.ai_dead_until:   # 占位 AI（可能正处死亡 CD）→ 真人顶替
@@ -1814,11 +1824,16 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=15063)
     ap.add_argument("--log", default="INFO")
+    ap.add_argument("--team-split", action="store_true",
+                    help="真人分边：2 人=敌对（A1 vs B1）；默认关闭=同队（A1/A2）。也可用环境变量 RE0_TEAM_SPLIT=1")
     ap.add_argument("--log-file", default="", help="日志文件路径（默认 logs/field/field_yyyyMMdd_HHmmss.log）")
     ap.add_argument("--log-dir", default="", help="日志目录（仍用默认文件名）")
     args = ap.parse_args()
+    global TEAM_SPLIT
+    TEAM_SPLIT = bool(args.team_split) or bool(os.environ.get("RE0_TEAM_SPLIT"))
     log_path = setup_logging("field", args.log, args.log_file, args.log_dir)
     log.info("日志文件: %s", log_path)
+    log.info("team-split=%s（真人占坑顺序 %s）", TEAM_SPLIT, _real_slot_order())
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((args.host, args.port))
