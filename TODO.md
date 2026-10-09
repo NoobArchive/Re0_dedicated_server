@@ -28,6 +28,12 @@
   desc=文本ID）；改 `43=eVRT_ServerOverload`（`2000002a`）。**World `CNotifyKick`=MessageBox（首选）**、
   Field `#10`=HideMsg 气泡+断线（兜底）。Field 落盘 `saves/field_state.json`，World 预备窗结束读它 →
   对局中/爆满直接 `CNotifyKick(43)` 拒绝（不再让客户端连到 Field 才收 #10）。待实机验证 MessageBox 文案。
+  ⚠️ 首版 busy 检测因 `field_state.json` 时间戳用了 32 位 `now_ms()` 被 World 误判过期（见下条）。
+- [x] **真人队伍归属 + 状态文件时钟**（`aaa1ca4`）：`ctx_with_team()` 改写存档 ctx 的 `SPC_TEAM_ID`
+  （修 team-split 下 B 队真人显示 A 队色 / 排行榜 A 队并成 3 人分）；`epoch_ms()` 用于跨进程时间戳
+  （修 World 把"对局中"误判为空闲）；`load_match_roster` 新鲜度同步。冒烟移 `server/selftest/`（23 例）。
+- [ ] 待办：`CKickMsgConfig`（`login_err_msg.xml`）若要显示**原文**"玩家太多了…"（dictionary `0000a00e`）
+  需重打包客户端配置（把某 type 的 `desc` 指到 `0000a00e`）；现用 `43` → "服务器当前在线人数已达上限…"。
 
 ## 2026-10-08（第 7 轮·续：击杀归属落地）
 

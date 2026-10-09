@@ -54,6 +54,21 @@
 
 ---
 
+## 2026-10-09 — 真人队伍归属(颜色/排行榜) + 状态文件时钟口径 + 自测归位〔`aaa1ca4`〕
+
+- **★真人队伍归属（开通 team-split 后暴露）**：`--team-split` 下第二个真人在 B 队领地开局，但颜色是 A 队色、
+  排行榜把 A 队显示成"3 人分数"。
+  根因：存档 `SPlayerContex` 由 World 在**登录时**生成（此刻未知分到哪队）→ `SPC_TEAM_ID` 恒为 1；而 `#2`
+  对真人**整份下发该 ctx**（`build_notify_player_create` 在 `player_data!=b""` 时忽略传入的 `team_id`）
+  → 客户端 `CGameScene:GetPlayerInfo(o).m_nManorID` 对所有真人都读成 1。
+  修复：`field_server.ctx_with_team(ctx, team)`（按实际坑位改写 `SPC_TEAM_ID=team+1`，与占位 AI 的
+  `team_id=_t+1` 同口径）；join 处对 `self._ctx`（及广播/他人 ctx）生效。（旧默认同队时两真人都在 A，故未暴露。）
+- **★Field↔World 状态文件时钟口径**：`field_state.json` 的 `ts` 用了 `now_ms()`（`& 0xFFFFFFFF` 的 **32 位**
+  内部计时）→ World 用 64 位 `time.time()*1000` 比较永远判"过期" → **busy 不生效**，仍由 Field `#10` 气泡拒。
+  新增 `epoch_ms()`（不截断）用于**跨进程落盘时间戳**；`load_match_roster` 的新鲜度判断也改用它。
+- **自测归位**：冒烟测试移至 `server/selftest/`（`python -m server.selftest.smoke_field7`，**23 例**全过；
+  新增 case22 ctx 队伍改写 / case23 Field↔World 状态文件口径）。
+
 ## 2026-10-09 — 踢人提示呈现修正（MessageBox / 正确 notifyType）〔`b6bde3b`〕
 
 - **根因**：`CKickMsgConfig` = 客户端 `config/login_err_msg.xml`（**notifyType 1..61 → desc=dictionary 文本ID**）。
