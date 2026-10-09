@@ -1,6 +1,13 @@
-# Re: 从零开始的粉刷匠大作战异世界服务端实现
+<p align="center">
+  <a href="https://fsj.mqgamer.com">
+    <picture>
+      <img src="logo_re0.png" alt="OpenCode logo">
+    </picture>
+  </a>
+</p>
+<p align="center">Re:ZERO -Starting Rhythm Painters in Another World Server Core-</p>
 
-Re:ZERO -Starting Rhythm Painters in Another World Server Core-
+# Re: 从零开始的粉刷匠大作战异世界服务端实现
 
 粉刷匠大作战 v1.3.3 的联机功能重实现（World / 版本服 / Field），相关文档已暂时移出此存储库
 
