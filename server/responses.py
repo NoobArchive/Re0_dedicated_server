@@ -181,20 +181,24 @@ def build_answer_stop_match_team() -> bytes:
 
 
 # ---- 拒绝提示（踢人）2026-10-09 --------------------------------------------------
-# 提示文本来自 `config/dictionary/0.txt`；`0xA00E` 对应的 key 是 `fuwuqibucunzai`：
-#   "玩家太多了，服务器已经爆满啦>_<||| 请稍后尝试重新进入游戏~"
-KICK_TYPE_SERVER_FULL = 0xA00E
+# `type` 取自客户端 `config/login_err_msg.xml`（= `CKickMsgConfig`，**1..61**，desc 指向 dictionary 文本ID）：
+#   `43 = eVRT_ServerOverload` → `desc=2000002a` = "服务器当前在线人数已达上限，请稍后重新尝试登陆"。
+# ⚠️ 注意：**World 的 `CNotifyKick` 用 MessageBox 呈现**（推荐）；**Field 的 `#10 CNotifyFieldKick`
+#    只走 `g_App:HideMsg`（气泡）+ 断线**（官方用于反作弊踢人：MessageBox 是断线通用提示 `1c000021`，
+#    HideMsg 显示具体原因，如 `20000035` 位置移动错误）。故"没有位置"的提示**优先走 World**。
+KICK_TYPE_SERVER_OVERLOAD = 43          # eVRT_ServerOverload
 
 
-def build_notify_kick(notify_type: int = KICK_TYPE_SERVER_FULL) -> bytes:
+def build_notify_kick(notify_type: int = KICK_TYPE_SERVER_OVERLOAD) -> bytes:
     """Lua `CNotifyKick`（World `eW2C_NotifyKick = 2`）：u16 id + u16 notifyType。
-    → 客户端 `CKickMsgConfig:GetErrMsg(type)` 弹 MessageBox（拒绝新连接用）。"""
+    → 客户端 `CKickMsgConfig:GetErrMsg(type)` **MessageBox**（拒绝新连接用；推荐路径）。"""
     return encode_frame(Buf().u16(2).u16(notify_type & 0xFFFF).bytes())
 
 
-def build_notify_field_kick(notify_type: int = KICK_TYPE_SERVER_FULL) -> bytes:
+def build_notify_field_kick(notify_type: int = KICK_TYPE_SERVER_OVERLOAD) -> bytes:
     """Lua `CNotifyFieldKick`（Field `eF2C_NotifyFieldKick = 10`）：**1 字节 id** + u16 notifyType。
-    → 客户端弹提示 + `ShellCmdClose()`（断开 Field 连接）。用于"没有空闲位置"时拒绝进场。"""
+    → 客户端 `g_App:HideMsg(GetErrMsg(type))` **气泡** + `ShellCmdClose()`（断开 Field 连接）；
+    无 MessageBox（那是断线的通用提示）。仅作**兜底**（优先在 World 侧拒绝）。"""
     return bytes([10]) + (notify_type & 0xFFFF).to_bytes(2, "little")
 
 

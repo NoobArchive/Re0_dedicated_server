@@ -271,8 +271,29 @@ ACCOUNT_WRITERS: dict[int, asyncio.StreamWriter] = {}
 #       避免"先后进场 / 后加入顶替 / 名单空洞"。
 MATCH_PREP_WINDOW = 10.0                       # 预备窗（秒）：窗口结束时统一下发 #4
 MATCH_ROSTER_PATH = SAVE_DIR / "match_roster.json"
+FIELD_STATE_PATH = SAVE_DIR / "field_state.json"
 _mm_queue: dict[int, asyncio.StreamWriter] = {}     # account_id -> writer（本窗口内）
 _mm_task: "asyncio.Task | None" = None
+
+
+def _field_busy():
+    """Field 是否正在对局（读 `saves/field_state.json`，60s 内有效）→ `(busy, {账号})`。
+
+    2026-10-09：Field 每次进场/结算/回收会话都会刷新该文件。World 在预备窗结束时据此判断"还有没有空位"：
+    在对局中 → 本批里**不在局**的账号直接收 `CNotifyKick(43)`（MessageBox："服务器当前在线人数已达上限…"），
+    避免它们连到 Field 才被 `#10` 气泡拒（呈现方式不对）。
+    """
+    try:
+        d = json.loads(FIELD_STATE_PATH.read_text("utf-8"))
+    except (OSError, ValueError):
+        return False, set()
+    if int(time.time() * 1000) - int(d.get("ts", 0)) > 60000:
+        return False, set()
+    try:
+        accounts = {int(a) for a in (d.get("accounts") or [])}
+    except (TypeError, ValueError):
+        accounts = set()
+    return bool(d.get("busy")), accounts
 
 
 def _mm_policy_order():
@@ -290,6 +311,7 @@ async def _mm_flush_after_window():
     if not queue:
         return
     order = _mm_policy_order()
+    busy, busy_accounts = _field_busy()
     slots = {}
     overflow = []
     for i, account in enumerate(queue):
@@ -297,18 +319,25 @@ async def _mm_flush_after_window():
             overflow.append(account)
             continue
         slots[str(order[i])] = account
-    try:
-        MATCH_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MATCH_ROSTER_PATH.write_text(json.dumps({"ts": int(time.time() * 1000), "slots": slots}), "utf-8")
-        log.info("-> roster %s slots=%s (window %.0fs)", MATCH_ROSTER_PATH.name, slots, MATCH_PREP_WINDOW)
-    except OSError as e:  # noqa: BLE001
-        log.warning("roster write failed: %s", e)
+    if busy:
+        # ★Field 对局进行中：不覆盖运行中名单；只有"已在局"的账号可再进（由 Field 的 account_slot 放行），
+        #   其余直接 World 侧拒（MessageBox）。2026-10-09
+        log.info("-> Field 对局进行中（busy, 在局=%s）→ 本批超员直接拒绝", sorted(busy_accounts))
+    else:
+        try:
+            MATCH_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
+            MATCH_ROSTER_PATH.write_text(json.dumps({"ts": int(time.time() * 1000), "slots": slots}), "utf-8")
+            log.info("-> roster %s slots=%s (window %.0fs)", MATCH_ROSTER_PATH.name, slots, MATCH_PREP_WINDOW)
+        except OSError as e:  # noqa: BLE001
+            log.warning("roster write failed: %s", e)
     for account, w in queue.items():
         try:
-            if account in overflow:              # ★爆满：拒绝并提示（客户端弹框 + 断开）
+            if account in overflow or (busy and account not in busy_accounts):
+                # ★没有空位 → 拒绝并提示（World `CNotifyKick(43)` → 客户端 MessageBox）
                 w.write(build_notify_kick())
                 await w.drain()
-                log.info("-> CNotifyKick(服务器爆满) -> account=%d（本场已满 %d 人）", account, len(slots))
+                log.info("-> CNotifyKick(服务器爆满/对局中) -> account=%d (busy=%s, 已满 %d 人)",
+                         account, busy, len(slots))
                 continue
             w.write(build_field_info(FIELD_HOST, FIELD_PORT, FIELD_KEY))
             await w.drain()

@@ -232,6 +232,23 @@ def load_match_roster():
     return out
 
 
+def write_field_state():
+    """把 Field 当前对局状态落盘（`saves/field_state.json`），供 **World** 判断"还有没有空位"。
+
+    2026-10-09：World 在预备窗结束时读它；`busy=True` → 本批客户端直接用 **World `CNotifyKick(43)`**
+    拒绝（MessageBox 呈现），而不再下发 `#4`（否则客户端会连到 Field 才被 `#10` **气泡**拒——
+    呈现方式不对，且此时 Field 的 roster 早已是上一批的）。已在局账号重连 → 由 `MATCH.account_slot` 放行。
+    """
+    import json
+    active = [s.account for s in MATCH.reals.values() if s.joined and not s.finished]
+    try:
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        SAVE_DIR.joinpath("field_state.json").write_text(
+            json.dumps({"ts": now_ms(), "busy": bool(active), "accounts": active}), "utf-8")
+    except OSError:
+        pass
+
+
 class Match:
     """一场对局。现阶段只维护一场（MATCH），但状态已全部收拢，便于将来多场/多模式/多真人。"""
 
@@ -1233,6 +1250,7 @@ class FieldSession:
         settlement_type = self.finish_type
         self_out = self.finish_self_out
         self.finished = True
+        write_field_state()                           # ★本场结束 → 更新 busy（供 World 放行下一批；2026-10-09）
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
 
         def _sess_score(sess):
@@ -1535,6 +1553,7 @@ class FieldSession:
             self.last_px = TEAM_SPAWNS[team]
             MATCH.reals[oid] = self
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
+            write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
             ctx = load_field_contex(account)
             self._ctx = ctx
             equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
@@ -1918,6 +1937,7 @@ def main():
                     MATCH.reals.pop(_o, None)
                 if not MATCH.reals:
                     MATCH.started = False
+                write_field_state()                       # ★会话回收 → 更新 busy（2026-10-09）
                 log.info("session removed (idle 30s): conv=%08x addr=%s", _s.conv, _s.addr)
         # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
         for sess in list(SESSIONS.values()):
