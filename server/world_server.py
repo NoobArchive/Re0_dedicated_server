@@ -53,7 +53,7 @@ from .responses import (
     build_answer_buy_skin, build_answer_fusion, build_notify_delock_result,
     build_notify_upgrade_skill_result, build_answer_unlock_treasure_box,
     build_answer_accelerate_treasure_box, build_get_fragment,
-    build_answer_modify_char_name, build_field_info, build_answer_change_head_icon,
+    build_answer_modify_char_name, build_field_info, build_notify_kick, build_answer_change_head_icon,
     build_answer_upload_jpg_image, build_answer_delete_picture, build_answer_picture_data,
     build_answer_followees_rank, build_answer_world_record, build_answer_world_max_record,
     build_notify_friend_init_data,
@@ -291,8 +291,12 @@ async def _mm_flush_after_window():
         return
     order = _mm_policy_order()
     slots = {}
+    overflow = []
     for i, account in enumerate(queue):
-        slots[str(order[i] if i < len(order) else order[-1])] = account
+        if i >= len(order):                      # 没有空闲位置（本场最多 len(order)=6 人）
+            overflow.append(account)
+            continue
+        slots[str(order[i])] = account
     try:
         MATCH_ROSTER_PATH.parent.mkdir(parents=True, exist_ok=True)
         MATCH_ROSTER_PATH.write_text(json.dumps({"ts": int(time.time() * 1000), "slots": slots}), "utf-8")
@@ -301,6 +305,11 @@ async def _mm_flush_after_window():
         log.warning("roster write failed: %s", e)
     for account, w in queue.items():
         try:
+            if account in overflow:              # ★爆满：拒绝并提示（客户端弹框 + 断开）
+                w.write(build_notify_kick())
+                await w.drain()
+                log.info("-> CNotifyKick(服务器爆满) -> account=%d（本场已满 %d 人）", account, len(slots))
+                continue
             w.write(build_field_info(FIELD_HOST, FIELD_PORT, FIELD_KEY))
             await w.drain()
             log.info("-> #4 CFieldInfo -> account=%d (prep window closed)", account)

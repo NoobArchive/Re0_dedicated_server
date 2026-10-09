@@ -180,6 +180,24 @@ def build_answer_stop_match_team() -> bytes:
     return encode_frame(Buf().u16(W2C_ANSWER_STOP_MATCH_TEAM).bytes())
 
 
+# ---- 拒绝提示（踢人）2026-10-09 --------------------------------------------------
+# 提示文本来自 `config/dictionary/0.txt`；`0xA00E` 对应的 key 是 `fuwuqibucunzai`：
+#   "玩家太多了，服务器已经爆满啦>_<||| 请稍后尝试重新进入游戏~"
+KICK_TYPE_SERVER_FULL = 0xA00E
+
+
+def build_notify_kick(notify_type: int = KICK_TYPE_SERVER_FULL) -> bytes:
+    """Lua `CNotifyKick`（World `eW2C_NotifyKick = 2`）：u16 id + u16 notifyType。
+    → 客户端 `CKickMsgConfig:GetErrMsg(type)` 弹 MessageBox（拒绝新连接用）。"""
+    return encode_frame(Buf().u16(2).u16(notify_type & 0xFFFF).bytes())
+
+
+def build_notify_field_kick(notify_type: int = KICK_TYPE_SERVER_FULL) -> bytes:
+    """Lua `CNotifyFieldKick`（Field `eF2C_NotifyFieldKick = 10`）：**1 字节 id** + u16 notifyType。
+    → 客户端弹提示 + `ShellCmdClose()`（断开 Field 连接）。用于"没有空闲位置"时拒绝进场。"""
+    return bytes([10]) + (notify_type & 0xFFFF).to_bytes(2, "little")
+
+
 def build_answer_join_game(account_id: int, team_id: int, result: int = 0) -> bytes:
     """#26 CAnswerJoinGame：u64 accountID, u64 teamID, u8 result。"""
     b = Buf()
