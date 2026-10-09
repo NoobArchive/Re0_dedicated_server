@@ -5,6 +5,15 @@
 
 ---
 
+## 2026-10-09 
+
+- [x] 服务端自行获取时间创建日志：当前 server-startup.md 中的示例依赖 pwsh Get-Date
+  服务端设定为工作目录 /logs/<服务端类型>/<服务端类型>_yyyyMMdd_HHmmss.log
+  可以设计为添加参数来自定义日志存储位置，类似更改前的行为，而非仅可重定向 stdout
+  ▸ 完成（`b6a449a`）：`server/logging_setup.py`（stdout + 文件；默认 `logs/<类型>/<类型>_yyyyMMdd_HHmmss.log`；
+    `--log-file` / `--log-dir` 可自定义）；三服 `main()` 接线并打印 `日志文件: <路径>`；
+    `docs/server-startup.md` §1/§3 已同步（去掉 shell 重定向示例）。
+
 ## 2026-10-08（第 7 轮·续：击杀归属落地）
 
 - [x] **击杀归属**：服务端 `2184bdf`（`@SELFOUT/@ENEMYOUT <killer>`；记分/掉落/`#3 killerID`）；

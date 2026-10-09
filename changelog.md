@@ -54,6 +54,16 @@
 
 ---
 
+## 2026-10-09 — 服务端自建日志（不再依赖 shell 重定向）〔`b6a449a`〕
+
+- 新增 `server/logging_setup.py`：`setup_logging(kind, level, log_file, log_dir)` → **stdout + 文件**；
+  默认 `logs/<kind>/<kind>_yyyyMMdd_HHmmss.log`（相对工作目录，自动建目录；每条即时 flush，崩溃不丢）。
+- 三服 `main()` 接线：新增 `--log-file` / `--log-dir`（`--log` 保留），启动打印 `日志文件: <路径>`。
+- `docs/server-startup.md` §1/§3 同步（去掉 `*> logs\...$(Get-Date ...)` 重定向）；§5 交接指针更新到 7。
+- 对应 TODO（2026-10-09）「服务端自行获取时间创建日志」✓。
+
+---
+
 ## 2026-10-08 — 出局清地（服务端侧同步）+ 反汇编确认客户端清地路径〔`1a4cf6a`〕
 
 - 用户确认：**出局清地已生效（客户端）**——`#3(id, 0)` 处理分支反汇编（`0x388330`）：
