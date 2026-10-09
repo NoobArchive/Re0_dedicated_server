@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://fsj.mqgamer.com">
     <picture>
-      <img src="logo_re0.png" alt="OpenCode logo">
+      <img src="logo_re0.png" alt="re0 logo">
     </picture>
   </a>
 </p>
@@ -12,9 +12,6 @@
 粉刷匠大作战 v1.3.3 的联机功能重实现（World / 版本服 / Field），相关文档已暂时移出此存储库
 
 请见 `../docs/`：
-* `world-protocol.md` — Gamma shell 帧、登录握手、原生消息
-* `playerdb-schema.md` — CPlayerDB 存档块格式（zlib）
-* `version-check-and-update.md` — 版本检查与 APK 下发
 
 我们正在规划该存储库的布局方式
 
