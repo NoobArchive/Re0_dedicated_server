@@ -144,18 +144,65 @@ def ratio_by_count(combo: int) -> int:
 
 
 
-def build_manor_entries():
-    """`AnswerJoinRoom` 的 manor 条目段：每坑 7 字节 `[u32 manorID][u8 color][u8 playerCount][u8 lineCount]`。
+_LINE_CELLS_BUDGET = 140   # `#1` 线格总预算（3B/格）：shell 帧 payload 上限 1023B（sizeHi≤3），基础段 ~550B
 
-    ⚠️ 领地格不再预建（2026-10-10 用户口径：入局才建）→ `#1` 的 grid 快照直接用 `MATCH.territory`；
-    条目仍为**全部坑位**列出（manorID=idx+1 与玩家 `team_id` 一一对应）。
+
+def build_manor_entries(line_cells: "dict | None" = None):
+    """`AnswerJoinRoom` 的 manor 条目段（客户端 `0x389142` 循环逐条解析，共 manor_count 条）。
+
+    客户端解析（2026-10-10 深夜逆向，见 docs/__next-session/NEXT-SESSION-13.md §0.5）：
+      每条 = `[u16 objectID][u8 方向掩码][u8 b][u8 hasLine][u16 nCells]` + `nCells × (u8 x, u8 y, u8 val)`
+      处理：`GetPlayerByObjectID(0x3365C4)(id)` → 首格 `CreateManorLine(0x33DEC4)` → 其余格
+      `line->vt[+0x14](unit,0)` → 收尾 `hasLine != 0` → `SetCurLine(player, line)`（`0x394EDC`）。
+      ⚠️ 旧实现把 `TEAM_COLORS[idx]`（非 0）填在 **hasLine** 位且 nCells=0 → 每次入局都对各坑位
+      `SetCurLine(player, NULL)`（**把线清掉**）——重连丢线根因之一。
+      ⚠️ **方向掩码必须 ∈{1,2,4,8}**：`nCells==1` 时客户端在 `0x3891AA` 的位移循环里找该字节的位，
+      填 0 会**死循环（ANR）**（2026-10-10 实测踩到）。1=(-1,0) 2=(+1,0) 4=(0,+1) 8=(0,-1)。
+      ⚠️ **整条 `#1` payload 必须 ≤1023B**（shell 帧 sizeHi≤3）：线格 3B/格 → 用 `_LINE_CELLS_BUDGET`
+      给"当前在画的线格"（取**线尾**，即玩家最近画的部分）留总预算，各坑位公平分配。
+
+    `line_cells`: {objectID: [(x,y), ...]}（服务端 `sess.trail`，格坐标）
     """
+    line_cells = line_cells or {}
+    oids = [i + 1 for i in range(len(TEAM_SPAWNS))]
+    want = {o: list(line_cells.get(o) or ()) for o in oids}
+    live = [o for o in oids if want[o]]
+    quota = {o: 0 for o in oids}
+    if live:
+        each = max(1, _LINE_CELLS_BUDGET // len(live))
+        left = _LINE_CELLS_BUDGET
+        for o in live:
+            quota[o] = min(each, len(want[o]))
+            left -= quota[o]
+        for o in sorted(live, key=lambda k: -len(want[k])):   # 有余量回填给最长的线
+            if left <= 0:
+                break
+            take = min(len(want[o]) - quota[o], left)
+            quota[o] += take
+            left -= take
+
     entries = bytearray()
-    for idx, _ in enumerate(TEAM_SPAWNS):
-        entries += (idx + 1).to_bytes(4, "little")   # manorID
-        entries += bytes([TEAM_COLORS[idx]])          # color
-        entries += bytes([0])                         # playerCount
-        entries += bytes([0])                         # lineCount
+    for idx in range(len(TEAM_SPAWNS)):
+        oid = idx + 1
+        cells = want[oid][-quota[oid]:] if quota[oid] else []   # 取线尾（当前在画的部分）
+        direc = 2                                              # 默认 +x
+        if len(cells) >= 2:
+            (x0, y0), (x1, y1) = cells[0], cells[1]
+            if x1 < x0:
+                direc = 1
+            elif x1 > x0:
+                direc = 2
+            elif y1 > y0:
+                direc = 4
+            elif y1 < y0:
+                direc = 8
+        entries += (oid & 0xFFFF).to_bytes(2, "little")          # objectID
+        entries += bytes([direc & 0xFF, 0])                      # 方向掩码, b（旧 playerCount 位）=0
+        entries += bytes([1 if cells else 0])                    # hasLine
+        entries += (len(cells) & 0xFFFF).to_bytes(2, "little")   # nCells
+        for (x, y) in cells:
+            # HACKHACK 261010 zhuWin: 第 3 字节（val）暂发 1（客户端 `0x33DC04(unit,val)` 语义未确认）
+            entries += bytes([x & 0xFF, y & 0xFF, 1])
     return bytes(entries)
 
 
@@ -2260,7 +2307,13 @@ class FieldSession:
                                                  manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
             grid, _migrated = build_join_grid(self.manor_index)   # ★本机自己的旗也剔除（改走 #17，颜色才正确）
-            manor_entries = build_manor_entries()
+            # ★轨迹线同步（2026-10-10 深夜）：把各坑位**当前在手**的线格填进 `#1` 的 manor 条目
+            #   → 迟到者/重连者能直接看到"别人正在画的线"（客户端 0x389142 本来就会解析并重建 ✓ 纯服务端）
+            _line_cells = {}
+            for _o4, _sr4 in MATCH.reals.items():
+                if _sr4.joined and not _sr4.finished and getattr(_sr4, "trail", None):
+                    _line_cells[_o4] = list(_sr4.trail)
+            manor_entries = build_manor_entries(_line_cells)
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
             _remain = MATCH_LIMIT_MS
@@ -2407,8 +2460,12 @@ class FieldSession:
             self.join_ms = now_ms()
             self.joined = True
             self.broadcast_score()
-            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
-                     len(succeed), equip, sorted(MATCH.reals))
+            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s lines=%s",
+                     len(succeed), equip, sorted(MATCH.reals),
+                     {_o5: len(_c5) for _o5, _c5 in _line_cells.items()})
+            if len(succeed) > 1023:
+                log.warning("⚠️ #1 payload %d B 超过 shell 帧上限 1023B（sizeHi≤3）→ 客户端会读错！",
+                            len(succeed))
         elif msg_id == C2F_NATIVE_MOVE_TO:
             # ★采样原始载荷：前 5 条 + **盾激活期间每秒 1 条**（解码 last_px 被谁覆盖）
             _shield = self.magic_active.get(7)
