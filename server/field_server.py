@@ -991,18 +991,21 @@ def load_field_contex(account: int) -> bytes:
     return b""
 
 
-def ctx_with_team(ctx: bytes, team: int) -> bytes:
-    """把存档 SPlayerContex 的 `SPC_TEAM_ID` 改写为 `team+1`（与占位 AI 的 `team_id=_t+1` 同口径）。
+def ctx_with_team(ctx: bytes, team: int, manor_id: "int | None" = None) -> bytes:
+    """把存档 SPlayerContex 的 `SPC_TEAM_ID` 改写为**当前 manorID**（缺省 = `team+1` 基 id）。
 
     ★2026-10-09 修：存档 ctx 由 World 在**登录时**生成（此刻未知分到哪队）→ `SPC_TEAM_ID` 恒为 1；
     而 `#2` 对真人**整份下发该 ctx**（`build_notify_player_create` 在 `player_data!=b""` 时忽略传入的
     `team_id`）→ 客户端 `CGameScene:GetPlayerInfo(o).m_nManorID` 对所有真人都读成 1 → 颜色算成 A 队色、
     排行榜把真人并进 A 队（A 队显示 3 人分）。按实际坑位重写此字段即可根治。
+    ★2026-10-10：**manorID-per-life** 后，这里必须写**当前** manorID（`self.manor_id`），否则客户端
+    `m_nManorID` 仍指向旧（已被删除的）旗 → 角色领不到自己的领地（无法认领/无法画线）。
     """
     if len(ctx) < SPC_TEAM_ID + 4:
         return ctx
     cb = bytearray(ctx)
-    cb[SPC_TEAM_ID:SPC_TEAM_ID + 4] = (team + 1).to_bytes(4, "little")
+    _mid = int(manor_id) if manor_id is not None else (team + 1)
+    cb[SPC_TEAM_ID:SPC_TEAM_ID + 4] = (_mid & 0xFFFFFFFF).to_bytes(4, "little")
     return bytes(cb)
 
 # 所有活动会话（用于广播移动）
@@ -1567,7 +1570,7 @@ class FieldSession:
         # ★重生重写队伍归属（2026-10-09）：原来直接下发存档 ctx（team 恒为 1）→ 重生后又变回 A 队
         #   （颜色/排行榜/可被 A 击杀）。与 join 同口径用 `ctx_with_team`。
         ctx = self._ctx if len(self._ctx) >= SPC_SIZE else load_field_contex(self.account)
-        ctx = ctx_with_team(ctx, self.manor_index)
+        ctx = ctx_with_team(ctx, self.manor_index, manor_id=self.manor_id)
         self.trail.clear()                          # ★重生清旧轨迹（否则残留不可见"轨迹格"→ 被撞即误杀）
         self.trail_set.clear()
         self._prev_cell = None                       # ★重生别从旧位置补格（否则跨图"幽灵轨迹"）
@@ -2147,7 +2150,7 @@ class FieldSession:
             ctx = load_field_contex(account)
             # ★修正队伍归属（2026-10-09）：见 `ctx_with_team` 注释。踩坑：`#2` 对真人整份下发存档 ctx，
             #   里面的 team 字段恒为 1 → 真人全被判成 A 队（颜色/排行榜）。
-            ctx = ctx_with_team(ctx, team)
+            ctx = ctx_with_team(ctx, team, manor_id=self.manor_id)
             self._ctx = ctx
             equip = int.from_bytes(ctx[14:16], "little") if len(ctx) >= 16 else 1
             # 主动技能：ctx +18 = skillID, +174 = skillMaxLevel

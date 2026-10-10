@@ -150,6 +150,11 @@
       标准出生点 `(60,60)`（`create_initial_territory`+`#17` 一致），故差异疑在**客户端入局落位**（客户端自己的
       出生点/绑定逻辑 vs `#2` 的 pos）。**待用户描述具体差异**（或截两边的图对照）后深挖客户端入局路径；
       重生路径两侧一致 ✔（`#2` 在已有场景里按 pos 落位）。
+    - [~] **迟到者"领地色≠角色色 → 认领不了领地/画不出线"**（2026-10-10 用户实测 + 客户端查证）：
+      `CPlayerClientLua:OnInsertToScene` 里**限时房 `nColorID=0`（只有团队房才取 manor 颜色）** → "颜色不同"
+      是客户端既定行为，与我们的颜色无关；真正决定"能否认领"的是 **`m_nManorID` = ctx `SPC_TEAM_ID`**。
+      已修：per-life 换 id 时同步改写 `SPC_TEAM_ID`（`ctx_with_team(..., manor_id=self.manor_id)`，join/respawn）。
+      **待复测**：迟到者能否在自己的 5×5 上继续圈地/出线。
   - **`--team-split` 与房间类型**：`--team-split`/`RE0_TEAM_SPLIT` 目前**只影响 nRoomType=2**——
     World 侧只在**团战**路径用 `_mm_policy_order()`（限时路径不写 roster）；Field 侧 `_apply_mode(MODE_LIMIT)`
     会把占坑顺序覆盖成 `1..10`。**预留**：`nRoomType=8`（私人团战）/`10`（团战赛事）需"开局前在 World 定队与成员"

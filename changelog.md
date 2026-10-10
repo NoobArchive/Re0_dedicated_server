@@ -54,6 +54,18 @@
 
 ---
 
+## 2026-10-10 — ctx `SPC_TEAM_ID` 跟随当前 manorID（补 per-life 漏项）+ 限时房"角色色≠领地色"是客户端设计
+
+- **补漏**（manorID-per-life 的必要配套）：客户端 `CGameScene:GetPlayerInfo().m_nManorID` 就是存档
+  `SPlayerContex.SPC_TEAM_ID`（`#2` 对真人整份下发 ctx）→ per-life 换 id 后**必须同步改写它**，否则角色仍
+  绑在旧（已被删除的）旗上 → 领不到领地/画不出线。`ctx_with_team(ctx, team, manor_id=...)` 增参；
+  join / respawn 传 `self.manor_id`。
+- **查证（用户"领地色≠角色色"）**：客户端 `CPlayerClientLua:OnInsertToScene` —— **只有 `eRT_Team`/`eRT_TeamSecret`
+  房**才把角色颜色取成 `self:GetManor():GetColorID()`，**限时房 `eRT_LimitTime` 里 `nColorID=0`**（角色用默认色）
+  → 该"颜色不同"是客户端在限时房的**既定行为**，与我们下发的领地颜色无关；能否**认领领地**取决于
+  `m_nManorID`（=SPC_TEAM_ID）指向的旗是否存在（上一条已修）。
+- 自测 41 例（`ctx_with_team` 默认口径不变）。
+
 ## 2026-10-10 — **manorID-per-life**（根修崩溃：不复用被删除的旗 id）+ 逐格补轨迹上限 64→512
 
 - 用户决策选 A（见同日"崩溃根因定位"）。实现：
