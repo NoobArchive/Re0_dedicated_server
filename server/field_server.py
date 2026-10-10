@@ -143,10 +143,26 @@ def ratio_by_count(combo: int) -> int:
 
 
 
+def build_manor_entries():
+    """`AnswerJoinRoom` 的 manor 条目段：每坑 7 字节 `[u32 manorID][u8 color][u8 playerCount][u8 lineCount]`。
+
+    ⚠️ 领地格不再预建（2026-10-10 用户口径：入局才建）→ `#1` 的 grid 快照直接用 `MATCH.territory`；
+    条目仍为**全部坑位**列出（manorID=idx+1 与玩家 `team_id` 一一对应）。
+    """
+    entries = bytearray()
+    for idx, _ in enumerate(TEAM_SPAWNS):
+        entries += (idx + 1).to_bytes(4, "little")   # manorID
+        entries += bytes([TEAM_COLORS[idx]])          # color
+        entries += bytes([0])                         # playerCount
+        entries += bytes([0])                         # lineCount
+    return bytes(entries)
+
+
 def build_initial_manors(half: "int | None" = None):
     """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。
 
     `half` 缺省用当前模式的 `TEAM_HALF`（团队=6→13×13 队领地；限时/FFA=2→每人 5×5）。
+    （**仅供自测/兼容**；正式流程不再预建 —— 见 `territory_reset` 注释。）
     """
     if half is None:
         half = TEAM_HALF
@@ -157,13 +173,7 @@ def build_initial_manors(half: "int | None" = None):
             base = y * MANOR_W
             for x in range(max(0, cx - half), min(MANOR_W, cx + half + 1)):
                 grid[base + x] = ((idx & 0x0F) << 4) | (color & 0x0F)
-    entries = bytearray()
-    for idx, _ in enumerate(TEAM_SPAWNS):
-        entries += (idx + 1).to_bytes(4, "little")   # manorID
-        entries += bytes([TEAM_COLORS[idx]])          # color
-        entries += bytes([0])                         # playerCount
-        entries += bytes([0])                         # lineCount
-    return bytes(grid), bytes(entries)
+    return bytes(grid), build_manor_entries()
 
 
 MANOR_GRID = bytes([0xFF]) * (MANOR_W * MANOR_H)
@@ -390,19 +400,9 @@ def territory_reset():
     MATCH.pending_broadcasts.clear()
     MATCH.started = True
     MATCH.join_ms = now_ms()
-    for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
-        mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
-        # ★初始领地由队内两名成员**平摊**（棋盘切分）：成员领地分的起点（2026-10-08 第7轮）
-        # ★初始领地由队内两名成员**平摊**（棋盘切分）；限时赛每队只有 1 人（2026-10-10）
-        _mem = TEAM_MEMBER_OIDS[idx] if idx < len(TEAM_MEMBER_OIDS) else (idx + 1, idx + 1)
-        m_a = _mem[0]
-        m_b = _mem[1] if len(_mem) > 1 else _mem[0]
-        for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
-            base = y * MANOR_W
-            for x in range(max(0, cx - TEAM_HALF), min(MANOR_W, cx + TEAM_HALF + 1)):
-                i = base + x
-                TERRITORY[i] = mark
-                TERRITORY_OWNER[i] = m_a if ((x + y) & 1) == 0 else m_b
+    # ★不再预建各坑位初始领地（2026-10-10 用户口径）：**新玩家（真人/AI）入局/生成时**才创建初始领地
+    #   —— 真人：join → `create_initial_territory()`；AI 渐增：`_limit_ai_ramp()`；AI 重生：主循环。
+    #   团队战：每队第一人（真人或占位 AI）上场时建 13×13 + `split_team_manor_owners()` 平摊归属。
 
 
 def ctx_name(ctx: bytes) -> str:
@@ -644,6 +644,22 @@ def create_initial_territory(manor_index: int, oid: int, center, half: "int | No
     log.info("create_initial_territory manor=%d oid=%d at (%d,%d) side=%d broadcast=%s",
              manor_index, oid, spot[0], spot[1], side, broadcast)
     return spot
+
+
+def split_team_manor_owners(team: int):
+    """团队战：把某队的领地格按"棋盘交替"平摊给两名成员（成员领地分/计分口径，2026-10-08 第7轮）。
+
+    入局建旗（`create_initial_territory`）默认把 owner 全记给首个上场者；第二人入局或占位 AI 建旗后
+    调本函数恢复 85/84 平摊。
+    """
+    _members = TEAM_MEMBER_OIDS[team] if team < len(TEAM_MEMBER_OIDS) else ()
+    if len(_members) < 2:
+        return
+    m_a, m_b = _members[0], _members[1]
+    for i2 in range(len(TERRITORY)):
+        if TERRITORY[i2] != 0xFF and (TERRITORY[i2] >> 4) == team:
+            x2, y2 = i2 % MANOR_W, i2 // MANOR_W
+            TERRITORY_OWNER[i2] = m_a if ((x2 + y2) & 1) == 0 else m_b
 
 
 CONCRETE_KILL_RANGE = 3    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；原版 magic7 p1=2，
@@ -1102,7 +1118,11 @@ class FieldSession:
         v = TERRITORY[i]
 
         # 1) 自己领地：从外部回来 → 闭环
-        if v != 0xFF and (v >> 4) == self.manor_index:
+        #   ★"自家轨迹线单元"豁免（2026-10-10 用户实测）：客户端 patch 会把**轨迹线**也当 manor unit 上报
+        #     （`C2F #12` op=1）→ 这些线格在服务端 TERRITORY 里也被标成了"自己的领地"。画线过程中再踩到
+        #     这种格，绝不能当"回到领地"把 trail 清掉（否则线还在画、服务端 trail 已丢 →"旧线切不掉"）。
+        #     落空后走 3) 的自交/回退逻辑。
+        if v != 0xFF and (v >> 4) == self.manor_index and i not in self.trail_set:
             if self.trail and not CLIENT_AUTHORITATIVE:
                 n, cells, cand = _fill_enclosed(self.trail_set, self.manor_index, self.color)
                 self.check_ai_kills(cells)         # 只用**实际生效**的填充格（避免"边界圈场"误杀 AI）
@@ -1116,8 +1136,9 @@ class FieldSession:
             self.trail_set.clear()
             return None
 
-        # 2) 敌方领地：撞墙
-        if v != 0xFF:
+        # 2) 敌方领地：撞墙（★同理：本格若还在自己的 trail 里 → 是"自己的线格被别的旗误标/被敌方覆盖"，
+        #   不清 trail，交给 3) 的对撞/自交逻辑）
+        if v != 0xFF and i not in self.trail_set:
             self.trail.clear()
             self.trail_set.clear()
             return ("hit", 0)
@@ -1972,19 +1993,30 @@ class FieldSession:
             self.manor_index = team
             self.color = TEAM_COLORS[team]
             self.last_px = TEAM_SPAWNS[team]
-            _late_spot = None
-            if (MATCH.mode == MODE_LIMIT and not new_match
-                    and (_takeover or territory_score(team) == 0)):
-                # ★迟到者（顶替占位 AI / 坑位已无领地）：清旧格 + 在标准出生点**重建** 5×5。
-                #   `broadcast=False`：广播放到本机 `#2` **之后**——对方客户端处理"新玩家 `#2`"时会先移除
-                #   旧 AI（`CManor::RemovePlayer`，可能把刚加的格子清掉），必须让 `#17` 排在它后面。
+            _new_spot = None
+            if (territory_score(team) == 0) or _takeover:
+                # ★入局才建领地（不再预建）：在标准出生点生成 (2*half+1)² 初始领地（团队 13×13 / 限时 5×5）。
+                #   `broadcast=False`：广播放到本机 `#2` **之后**——对方客户端处理"新玩家 `#2`"时若需先移除
+                #   旧 AI（`CManor::RemovePlayer`，可能把刚加的格子清掉），`#17` 必须排在它后面。
                 _s = create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False)
                 if _s is not None:
                     self.last_px = _s                     # 玩家位置与领地中心对齐（修"开局位置错误"）
-                    _late_spot = _s
-            grid, manor_entries = build_initial_manors()
-            if not new_match:                       # 迟到者：把**当前领地**放进 #1（含上面重建的格子）
-                grid = bytes(MATCH.territory)
+                    _new_spot = _s
+            elif MATCH.mode == MODE_TEAM:
+                # ★团队战第二人入局：领地已由首个上场者建好 → 恢复"棋盘平摊"成员归属（85/84 口径）
+                split_team_manor_owners(team)
+            if MATCH.mode == MODE_TEAM:
+                # ★不再预建 → 把**占位 AI 所属队**的旗在本次入局时补齐（否则纯 AI 的 B/C 队没有领地）；
+                #   必须在 `#1` 快照之前建好，本机网格才能带上。
+                for _o2 in sorted(SLOT_TEAM):
+                    if _o2 in MATCH.reals or _o2 == oid:
+                        continue
+                    _t2 = SLOT_TEAM[_o2]
+                    if territory_score(_t2) == 0:
+                        create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2])
+                        split_team_manor_owners(_t2)
+            grid = bytes(MATCH.territory)            # ★#1 快照 = 当前实际领地（"入局才建"，不再预建）
+            manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
             _remain = MATCH_LIMIT_MS
@@ -2071,12 +2103,12 @@ class FieldSession:
             self.broadcast(build_notify_player_create(
                 object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
                 team_id=team + 1, equip_id=equip, player_data=ctx), exclude_self=True)
-            if _late_spot is not None:
-                # ★迟到者领地重建广播：必须排在 `#2` **之后**（对方客户端处理顶替 `#2` 时会先 RemovePlayer，
+            if _new_spot is not None:
+                # ★入局建旗广播：必须排在 `#2` **之后**（对方客户端处理"顶替 `#2`"时会先 `RemovePlayer`，
                 #   先发的 `#17` 会被它清掉）；本机已由 `#1` 快照带上 → skip=self。
-                broadcast_initial_manor(team, _late_spot, skip=self)
-                log.info("conv=%08x 迟到者坑位 %d 领地重建广播 at (%d,%d)", self.conv, oid,
-                         _late_spot[0], _late_spot[1])
+                broadcast_initial_manor(team, _new_spot, skip=self)
+                log.info("conv=%08x 入局建旗广播 manor=%d oid=%d at (%d,%d)", self.conv, team, oid,
+                         _new_spot[0], _new_spot[1])
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
@@ -2206,6 +2238,12 @@ class FieldSession:
                     i2 = my * MANOR_W + mx
                     if op == 1:
                         self.last_report_cell = (mx, my)      # ★交叉校验位置（≈当前格）
+                        # ★轨迹线单元过滤（2026-10-10 用户实测）：客户端 patch 会把**轨迹线**也当 manor unit
+                        #   上报（日志实证：一条横排 21 格 = 玩家身后那条线）。若该格还在服务端 trail 里 →
+                        #   只当轨迹数据，**不写 TERRITORY**（否则线格被当"自己领地" → `advance` 提前清 trail
+                        #   →"旧线切不掉"、面积分被线长污染）。
+                        if i2 in self.trail_set:
+                            continue
                         # ★同队重复上报：两名队友共用一面领地旗（manorID 相同），**双方客户端都会报同一批格**
                         #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已**被本队成员持有**（owner）→
                         #   保持首次上报者（=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
@@ -2218,6 +2256,9 @@ class FieldSession:
                         if v == 0xFF or (v >> 4) == self.manor_index:  # 已被敌队覆盖则不回删（防竞态）
                             TERRITORY[i2] = 0xFF
                             TERRITORY_OWNER[i2] = 0xFF
+                        # ★线单元移除（线被消费/清除时客户端也报 op=2）：同步从服务端 trail 去掉该格，
+                        #   让"线"生命周期与客户端一致（配合上面的 op=1 过滤）。
+                        self.trail_set.discard(i2)
                         applied += 1
                 self.manor_report_batches += 1
                 self.manor_report_cells += applied

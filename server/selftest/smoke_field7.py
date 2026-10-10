@@ -175,13 +175,17 @@ assert 4 in fs.MATCH.ai_dead_until, fs.MATCH.ai_dead_until
 assert fs.AI_DEAD == {4}
 print("case6 OK  (己方 AI 死亡：登记死亡但不记击杀)")
 
-# case 7: 初始领地按队内成员平摊（13x13=169 → 85/84）
+# case 7: 入局才建领地（不预建）+ 团队战按队内成员平摊（13x13=169 → 85/84）
 fs.territory_reset()
+assert sum(1 for v in fs.TERRITORY if v != 0xFF) == 0, "不再预建初始领地（入局才建）"
+for _t7, _mem7 in enumerate(fs.TEAM_MEMBER_OIDS):        # 模拟"每队首个上场者入局建旗"
+    fs.create_initial_territory(_t7, _mem7[0], fs.TEAM_SPAWNS[_t7])
+    fs.split_team_manor_owners(_t7)
 for (a, b) in fs.TEAM_MEMBER_OIDS:
     ca, cb = fs.member_area(a), fs.member_area(b)
     assert ca + cb == 169, (a, b, ca, cb)
     assert abs(ca - cb) <= 1, (a, b, ca, cb)
-print("case7 OK  (初始领地按成员平摊 85/84)")
+print("case7 OK  (入局才建领地 + 成员平摊 85/84)")
 
 # case 8: 排行榜条目 = 每人一条（director=本人 objectID）
 clean()
@@ -199,6 +203,9 @@ print("case8 OK  (排行榜按人广播 #14)")
 # case 9: 成员级结算（两个真人分别落位；playerRank 0/1；队分=成员和排序）
 clean()
 fs.territory_reset()
+for _t9, _mem9 in enumerate(fs.TEAM_MEMBER_OIDS):        # 模拟"每队首个上场者入局建旗"
+    fs.create_initial_territory(_t9, _mem9[0], fs.TEAM_SPAWNS[_t9])
+    fs.split_team_manor_owners(_t9)
 a1, a2 = FakeSess(1, 0), FakeSess(4, 0)
 a1.kill_score = 400
 a2.kill_score, a2.combo_score = 200, 33
@@ -557,16 +564,16 @@ fs.MATCH.teams_out.clear(); fs.MATCH.reals.clear()
 assert fs.eval_teams_out() == [], "限时赛不判灭队"
 print("case31 OK  (限时赛/FFA: 模式表/时长/AI 时间线/不判灭队)")
 
-# case 32: 限时赛 territory_reset → 10 块初始领地（每块 5×5），并恢复团队模式
+# case 32: 限时赛 territory_reset → **不预建**领地（入局才建），并恢复团队模式
 fs.MATCH.reals.clear()
 fs.territory_reset()
 assert fs.MATCH.mode == fs.MODE_LIMIT
-assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX * 25, "FFA 每人 5×5 初始领地"
+assert sum(1 for v in fs.TERRITORY if v != 0xFF) == 0, "不再预建初始领地（入局才建）"
 assert not fs.MATCH.ai_spawned
 _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 assert fs.MATCH.mode == fs.MODE_TEAM and len(fs.TEAM_COLORS) == 3 and fs.MATCH_LIMIT_MS == 300000
-print("case32 OK  (限时赛初始 10 块 5×5 领地 + 恢复团队模式)")
+print("case32 OK  (限时赛不预建领地 + 恢复团队模式)")
 
 # case 33: 限时赛重生 → 清旧格 + 在出生点新建 5×5 初始领地（`create_initial_territory`）
 _mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
@@ -642,10 +649,35 @@ print("case37 OK  (对撞窗口: 静止豁免 / 双动对撞双亡)")
 
 # case 38: 限时赛迟到者修复——无 AI 坑位优先 + `#17` 重建广播必须排在"#2 广播"之后（源码顺序断言）
 assert "o not in MATCH.ai_spawned" in _src, "迟到者应优先无 AI 的坑位"
-_i2 = _src.find("broadcast_initial_manor(team, _late_spot, skip=self)")
+_i2 = _src.find("broadcast_initial_manor(team, _new_spot, skip=self)")
 _i3 = _src.find("# ★把自己广播给已在场的人")
 assert 0 < _i3 < _i2, ("迟到者的 #17 广播必须排在 #2 之后", _i3, _i2)
 assert _src.find("create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False)") > 0
 print("case38 OK  (迟到者: 无 AI 坑位优先 + 领地重建 #17 排在 #2 后)")
+
+# case 39: 轨迹线单元不污染领地：op=1 若在自家 trail 里 → 不写 TERRITORY；advance 不因"线格"误清 trail
+fs._apply_mode(fs.MODE_TEAM)
+fs.territory_reset()
+_ls = FakeSess(1, 0)
+_ls.trail = [(5, 5)]
+_ls.trail_set = {5 * fs.MANOR_W + 5}
+fs.MATCH.reals[1] = _ls
+_ls._feed_manor([(5, 5, 1)])                       # 线单元上报 → 不写 TERRITORY
+assert fs.TERRITORY[5 * fs.MANOR_W + 5] == 0xFF, "自家线格不应被写进 TERRITORY"
+assert 5 * fs.MANOR_W + 5 in _ls.trail_set, "线格应留在 trail 里"
+fs.TERRITORY[5 * fs.MANOR_W + 5] = 0x01            # 模拟"线格已被（错误地）标成自家领地"
+_ls.advance = fs.FieldSession.advance.__get__(_ls, FakeSess)
+_ls.advance((5, 5))                                # 踩到自家"线格" → 不得当作"回领地"清 trail
+assert 5 * fs.MANOR_W + 5 in _ls.trail_set, "踩自家线格不应清 trail"
+fs.TERRITORY[5 * fs.MANOR_W + 5] = 0x11            # 线格被敌方误标
+_ls.advance((5, 5))
+assert 5 * fs.MANOR_W + 5 in _ls.trail_set, "线格被敌方标也不应清 trail"
+fs.TERRITORY[5 * fs.MANOR_W + 5] = 0xFF
+fs.TERRITORY[6 * fs.MANOR_W + 5] = 0x01            # 普通自家领地格（不在 trail 里）→ 对照：应清 trail
+_ls.advance((5, 6))
+assert not _ls.trail_set, "真正的自家领地应正常清 trail（回领地）"
+fs.TERRITORY[6 * fs.MANOR_W + 5] = 0xFF
+fs.MATCH.reals.clear()
+print("case39 OK  (轨迹线单元: op=1 不写领地 / 踩线格不误清 trail / 真领地正常清)")
 
 print("ALL OK")
