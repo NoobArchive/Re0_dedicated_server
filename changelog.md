@@ -54,6 +54,27 @@
 
 ---
 
+## 2026-10-10 — 限时赛 / FFA（nRoomType=1）首版
+
+- **入口链路（逆向）**：`CGameStartLua:OnEnterLimitTime` → `CCheckEnterRoom{roomType=1}` → `#58`(result=0) →
+  `EnterRoom()` → `CSetMusic` + **`CCreateTeam{nType=eMRT_Limit(0)}`**；随后限时窗的匹配子窗
+  （`CTeamMatchWnd:242`）仍会发 **`CStartMatchTeam`** —— 这就是"开限时赛却进团战"的原因。
+- **World**：按连接记住 `CCreateTeam.nType`；`CStartMatchTeam` 时——
+  - `eMRT_Limit(0)` → **无匹配队列**：写 `saves/field_mode.json {mode:1}` + **立刻** `#17`+`#4`（直接进 Field）；
+  - `eMRT_Team(1)` → 原预备窗 + roster（并写 `{mode:0}`）。
+- **Field**：
+  - `_apply_mode()` 按 `saves/field_mode.json` 重绑全局表 —— 团队=3 队×2（色 1/3/7、3 出生点）；
+    **限时=10 人各自一方**（色取 `colourtable.txt` 的 `1,3,7,2,4,5,6,8,9,0`、10 个出生点、
+    `SLOT_TEAM[i]=i-1`、`TEAM_MEMBER_OIDS=((1,),(2,),…)`）、时长 **240s**（`nLimitTime`）。
+  - **准入**：限时赛**随时可进**，满 10 人（`nMaxCount`）才拒（`#10`）；真人顶替占位 AI（含 `ai_spawned` 回收）。
+  - **AI 渐增** `_limit_ai_ramp()`（1Hz）：按 `scene_list.xml` 的 aiconfig 时间线（0s `11×3` → 15s `25×1` →
+    30s `25×2,35×1` → 45s `11×4,25×3,35×1` → 60s `11×4,25×3,35×2`，上限 `nLimitAi=9`）补进空位并广播 `#2`。
+  - **不判灭队**（`eval_teams_out` 直接返回）：FFA 死亡→重生、按面积分名次；结算 `teams` 改由 `TEAM_MEMBER_OIDS`
+    生成（限时=10 支单人"队"），`settlementType=0`（时间到）+ 个人名次。
+- 自测 **32 例**（新增 case31/32：模式表/时长/AI 时间线/不判灭队/10 块初始领地/恢复团队模式）。
+- ⚠️ 待验证/未做：aiconfig 的 AI `nID`（11/25/35）暂未下发客户端（我们的 AI 是占位、客户端本地模拟）；
+  客户端是否会自行 `CreateConfigAI()` 导致重复；限时赛排行榜/结算 UI 实机观感；颜色/出生点可调。
+
 ## 2026-10-09 — 空地对撞"随机死一个"修复（对撞判定优先于撞线）
 
 - **现象**（用户实测）：第三方领地正面对撞**双方同死** ✓；**空地**里"随机一方被杀"。

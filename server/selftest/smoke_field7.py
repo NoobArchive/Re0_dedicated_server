@@ -531,4 +531,40 @@ _i_trail = _src.find("_check_trail_kill((nx, ny))")
 assert 0 < _i_coll < _i_trail, ("对撞判定必须先于撞线判定", _i_coll, _i_trail)
 print("case30 OK  (移动逐格: 对撞优先于撞线)")
 
+# case 31: 限时赛 / FFA 模式（scene_list.xml nRoomType=1）
+import json as _j2
+_mode_p = fs.SAVE_DIR / "field_mode.json"
+fs.SAVE_DIR.mkdir(parents=True, exist_ok=True)
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
+assert fs.load_field_mode() == fs.MODE_LIMIT
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms() - 999999}), "utf-8")
+assert fs.load_field_mode() == fs.MODE_TEAM, "过期应回退团队"
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_LIMIT)
+assert fs.MATCH.mode == fs.MODE_LIMIT
+assert len(fs.TEAM_COLORS) == fs.LIMIT_MAX and len(fs.TEAM_SPAWNS) == fs.LIMIT_MAX
+assert fs.SLOT_TEAM[1] == 0 and fs.SLOT_TEAM[fs.LIMIT_MAX] == fs.LIMIT_MAX - 1
+assert fs.TEAM_MEMBER_OIDS[0] == (1,) and len(fs.TEAM_MEMBER_OIDS) == fs.LIMIT_MAX
+assert fs.MATCH_LIMIT_MS == fs.LIMIT_MS == 240000
+assert fs.AI_SLOTS == tuple(range(1, fs.LIMIT_MAX + 1))
+assert fs._limit_ai_target(0) == {11: 3}
+assert fs._limit_ai_target(14999) == {11: 3}
+assert fs._limit_ai_target(15000) == {25: 1}
+assert fs._limit_ai_target(60000) == {11: 4, 25: 3, 35: 2}
+assert sum(fs._limit_ai_target(10 ** 9).values()) == fs.LIMIT_AI_MAX == 9, "AI 上限 9"
+fs.MATCH.teams_out.clear(); fs.MATCH.reals.clear()
+assert fs.eval_teams_out() == [], "限时赛不判灭队"
+print("case31 OK  (限时赛/FFA: 模式表/时长/AI 时间线/不判灭队)")
+
+# case 32: 限时赛 territory_reset → 10 块初始领地（每块 13×13），并恢复团队模式
+fs.MATCH.reals.clear()
+fs.territory_reset()
+assert fs.MATCH.mode == fs.MODE_LIMIT
+assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX * 13 * 13
+assert not fs.MATCH.ai_spawned
+_mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_TEAM)
+assert fs.MATCH.mode == fs.MODE_TEAM and len(fs.TEAM_COLORS) == 3 and fs.MATCH_LIMIT_MS == 300000
+print("case32 OK  (限时赛初始 10 块领地 + 恢复团队模式)")
+
 print("ALL OK")

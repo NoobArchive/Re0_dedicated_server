@@ -210,6 +210,76 @@ def _real_slot_order():
 AI_SLOTS = (4, 5, 6)             # 未被 REAL_SLOT_ORDER 占用、放占位 AI 的坑位
 
 
+# ============================================================================
+# 模式（2026-10-10）：0=团队战（3 队 × 2，nRoomType=2）；1=限时赛 / FFA（nRoomType=1）
+#   `saves/field_mode.json`（World 在开局时写）→ `_apply_mode()` 重绑下面这些全局表 + 时长 + 队伍集合。
+#   限时赛参数取自 `config/scene_list.xml` 的 nRoomType='1'（bServer=1）。
+# ============================================================================
+MODE_TEAM = 0
+MODE_LIMIT = 1
+LIMIT_MAX = 10            # nMaxCount：本场最多人数（真人+AI）
+LIMIT_AI_MAX = 9          # nLimitAi：AI 弥补空位上限
+LIMIT_MS = 240000         # nLimitTime：限时赛倒计时
+LIMIT_ADD_AI_MS = 15000   # nAddAiInterval：AI 添加间隔
+# aiconfig 时间线：(t_ms, {AI id: 数量})——取"最后一个 t<=elapsed"的条目为目标构成
+LIMIT_AI_TIMELINE = (
+    (0, {11: 3}),
+    (15000, {25: 1}),
+    (30000, {25: 2, 35: 1}),
+    (45000, {11: 4, 25: 3, 35: 1}),
+    (60000, {11: 4, 25: 3, 35: 2}),
+)
+# 颜色：`config/colourtable.txt` 的 nID（0..9，共 10 种）；限时赛每人一色
+LIMIT_COLORS = (1, 3, 7, 2, 4, 5, 6, 8, 9, 0)
+# 出生点（格，120×120 内；彼此间隔 ≥13 保证 13×13 初始领地不重叠）
+LIMIT_SPAWNS = ((15, 15), (60, 15), (105, 15), (15, 60), (60, 60),
+                (105, 60), (15, 105), (60, 105), (105, 105), (60, 45))
+# 限时赛真人占坑顺序 = 1..10（先来先占）
+
+
+def load_field_mode() -> int:
+    """读 World 写的本局模式（`saves/field_mode.json`，60s 内有效）→ 0/1（缺失/过期 → 团队）。"""
+    import json
+    try:
+        d = json.loads((SAVE_DIR / "field_mode.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return MODE_TEAM
+    if epoch_ms() - int(d.get("ts", 0)) > 60000:
+        return MODE_TEAM
+    return MODE_LIMIT if int(d.get("mode", 0)) == MODE_LIMIT else MODE_TEAM
+
+
+def _apply_mode(mode: int):
+    """按模式重绑全局表（团队=3 队×2；限时=10 人各自一方）+ 时长。"""
+    global TEAM_COLORS, TEAM_SPAWNS, TEAM_MEMBER_OIDS, TEAM_NAMES
+    global SLOT_TEAM, SLOT_IDX, REAL_SLOT_ORDER, REAL_SLOT_ORDER_SPLIT, AI_SLOTS, MATCH_LIMIT_MS, ENEMY_TEAMS
+    MATCH.mode = mode
+    if mode == MODE_LIMIT:
+        TEAM_COLORS = list(LIMIT_COLORS[:LIMIT_MAX])
+        TEAM_SPAWNS = [tuple(_s) for _s in LIMIT_SPAWNS[:LIMIT_MAX]]
+        TEAM_MEMBER_OIDS = tuple((i,) for i in range(1, LIMIT_MAX + 1))     # 每人=一支"队"
+        TEAM_NAMES = tuple((f"AI{i}",) for i in range(1, LIMIT_MAX + 1))
+        SLOT_TEAM = {i: i - 1 for i in range(1, LIMIT_MAX + 1)}
+        SLOT_IDX = {i: 0 for i in range(1, LIMIT_MAX + 1)}
+        REAL_SLOT_ORDER = tuple(range(1, LIMIT_MAX + 1))
+        REAL_SLOT_ORDER_SPLIT = tuple(range(1, LIMIT_MAX + 1))
+        AI_SLOTS = tuple(range(1, LIMIT_MAX + 1))
+        MATCH_LIMIT_MS = LIMIT_MS
+        ENEMY_TEAMS = tuple(range(LIMIT_MAX))
+    else:
+        TEAM_COLORS = [1, 3, 7]
+        TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]
+        TEAM_MEMBER_OIDS = ((1, 4), (2, 5), (3, 6))
+        TEAM_NAMES = (("A1", "A2"), ("B1", "B2"), ("C1", "C2"))
+        SLOT_TEAM = {1: 0, 2: 1, 3: 2, 4: 0, 5: 1, 6: 2}
+        SLOT_IDX = {1: 0, 2: 0, 3: 0, 4: 1, 5: 1, 6: 1}
+        REAL_SLOT_ORDER = (1, 4, 2, 5, 3, 6)
+        REAL_SLOT_ORDER_SPLIT = (1, 2, 3, 4, 5, 6)
+        AI_SLOTS = (4, 5, 6)
+        MATCH_LIMIT_MS = 300000
+        ENEMY_TEAMS = (1, 2)
+
+
 def load_match_roster():
     """读 World 预写的名单（`saves/match_roster.json`，60s 内有效）→ `{Field坑位oid: 账号}`。
 
@@ -268,6 +338,8 @@ class Match:
         self.account_slot: dict[int, int] = {}       # ★本局 账号→坑位（重连复用；2026-10-09）
         self.teams_out: set[int] = set()             # ★Match 级出局队伍（唯一权威；2026-10-08 第7轮）
         self.pending_broadcasts: list = []           # ★延迟广播 [(due_ms, payload)]（死亡后清尸体/轨迹；2026-10-09）
+        self.mode = MODE_TEAM                        # ★本局模式（0=团队 1=限时/FFA；2026-10-10）
+        self.ai_spawned: dict[int, int] = {}         # ★限时赛：已生成的 AI {坑位oid: aiconfig id}
         self.started = False
         self.join_ms = 0
 
@@ -284,6 +356,8 @@ DROP_ID_NEXT = MATCH.drop_id_next
 
 def territory_reset():
     global TERRITORY, TERRITORY_OWNER
+    _apply_mode(load_field_mode())          # ★本局模式（World 写的 field_mode.json；60s 内有效；2026-10-10）
+    MATCH.ai_spawned.clear()
     MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     TERRITORY = MATCH.territory
     MATCH.territory_owner = bytearray([0xFF]) * (MANOR_W * MANOR_H)
@@ -304,7 +378,10 @@ def territory_reset():
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         mark = ((idx & 0x0F) << 4) | (TEAM_COLORS[idx] & 0x0F)
         # ★初始领地由队内两名成员**平摊**（棋盘切分）：成员领地分的起点（2026-10-08 第7轮）
-        m_a, m_b = TEAM_MEMBER_OIDS[idx] if idx < len(TEAM_MEMBER_OIDS) else (idx + 1, idx + 1)
+        # ★初始领地由队内两名成员**平摊**（棋盘切分）；限时赛每队只有 1 人（2026-10-10）
+        _mem = TEAM_MEMBER_OIDS[idx] if idx < len(TEAM_MEMBER_OIDS) else (idx + 1, idx + 1)
+        m_a = _mem[0]
+        m_b = _mem[1] if len(_mem) > 1 else _mem[0]
         for y in range(max(0, cy - TEAM_HALF), min(MANOR_H, cy + TEAM_HALF + 1)):
             base = y * MANOR_W
             for x in range(max(0, cx - TEAM_HALF), min(MANOR_W, cx + TEAM_HALF + 1)):
@@ -363,6 +440,8 @@ def eval_teams_out():
     - 己方出局且场上已无其他真人存活 → 立即给该真人结算（否则要空等 AI 互殴到时间到）。
     返回本次新出局的队伍列表。
     """
+    if MATCH.mode == MODE_LIMIT:
+        return []              # ★限时赛(FFA)：**不判灭队**（死亡→重生，按面积分名次；2026-10-10）
     newly = []
     for team, members in enumerate(TEAM_MEMBER_OIDS):
         if team in MATCH.teams_out:
@@ -541,6 +620,51 @@ def check_collide_kills():
                 continue
             if a.last_px == b.last_px:
                 a._collide(b)
+
+
+def _limit_ai_target(elapsed_ms: int) -> dict:
+    """限时赛在 elapsed 时点的目标 AI 构成（`scene_list.xml` nRoomType=1 的 aiconfig 时间线）。"""
+    comp = {}
+    for t, c in LIMIT_AI_TIMELINE:
+        if elapsed_ms >= t:
+            comp = c
+    return comp
+
+
+def _limit_ai_ramp():
+    """★限时赛 AI 渐增（~1Hz，2026-10-10）：按时间线把 AI 补到目标构成（≤ nLimitAi 与空位）。
+
+    真人占用的坑位不生成 AI；新 AI 用 `#2 NotifyPlayerCreate`（`account_id=0`）广播给所有在场会话。
+    """
+    if MATCH.mode != MODE_LIMIT or not MATCH.join_ms:
+        return
+    target = _limit_ai_target(now_ms() - MATCH.join_ms)
+    want_total = min(sum(target.values()), LIMIT_AI_MAX)
+    have_ids = list(MATCH.ai_spawned.values())
+    if len(have_ids) >= want_total:
+        return
+    need = []
+    for _aid, _cnt in target.items():
+        need += [_aid] * max(0, _cnt - have_ids.count(_aid))
+    need = need[:want_total - len(have_ids)]
+    for _aid in need:
+        _free = [o for o in sorted(SLOT_TEAM)
+                 if o not in MATCH.reals and o not in MATCH.ai_spawned and o not in MATCH.ai_dead_until]
+        if not _free:
+            break
+        _o = _free[0]
+        _t = SLOT_TEAM[_o]
+        _sx, _sy = TEAM_SPAWNS[_t]
+        _px = (min(MANOR_W - 1, _sx), _sy)
+        MATCH.ai_spawned[_o] = _aid
+        AI_POS[_o] = _px
+        _msg = build_notify_player_create(object_id=_o, pos=_px, name=f"AI{_aid}",
+                                          account_id=0, team_id=_t + 1, equip_id=2 + _t)
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished:
+                _s.send_field(_msg)
+        log.info("LIMIT AI spawn oid=%d ai_id=%d at %s（共 %d）",
+                 _o, _aid, _px, len(MATCH.ai_spawned))
 
 
 def territory_score(manor_index: int) -> int:
@@ -1414,9 +1538,8 @@ class FieldSession:
                 "killer_account": self.account, "deader_account": 0,
                 "killer_object": self.object_id, "deader_object": _oid,
             })
-        # 每队 2 个坑位（1/4、2/5、3/6）——两个真人都按坑位填真实数据；
-        # ★成员按贡献（个人分）降序：结算页「队伍排名 → 成员排名」按贡献排（用户实测要求）
-        teams = [[_slot_data(i + 1), _slot_data(i + 4)] for i in range(len(TEAM_SPAWNS))]
+        # 每"队"的坑位（团队战=1/4、2/5、3/6 各两人；限时赛=每人一支"队"）——2026-10-10 由 TEAM_MEMBER_OIDS 生成
+        teams = [[_slot_data(_o) for _o in _members] for _members in TEAM_MEMBER_OIDS]
         for _tt in teams:
             _tt.sort(key=lambda _m: _m["all_score"], reverse=True)
         _my_member_ix = next((ix for ix, _m in enumerate(teams[self.manor_index])
@@ -1620,17 +1743,27 @@ class FieldSession:
                 if MATCH.roster:
                     log.info("新局：使用 World roster %s", MATCH.roster)
                 MATCH.exp_units.update({uid: (cx, cy) for uid, cx, cy in build_exp_units()})
-            # ★准入（2026-10-09）：**名单内 / 本局进过** → 放行；否则（开局后新人 / 爆满溢出）→
-            #   F2C #10 `NotifyFieldKick(0xA00E)` 拒绝（客户端弹"玩家太多了…"并断开连接）。
-            #   （弃用"第二位进场顶替同队 AI"——团战开局后不再收人。）
-            _ros_slot = next((s for s, a in MATCH.roster.items() if a == account), None)
+            # ★准入：
+            #   团队战（2026-10-09）：**名单内 / 本局进过** → 放行；否则（开局后新人 / 爆满溢出）→
+            #     `F2C #10 NotifyFieldKick` 拒绝（弃用"第二位进场顶替同队 AI"）。
+            #   限时赛（FFA，2026-10-10）：**随时可进场直到满员**（`LIMIT_MAX`）；满员才拒。
+            _ros_slot = (next((s for s, a in MATCH.roster.items() if a == account), None)
+                         if MATCH.mode == MODE_TEAM else None)
             _reuse = next((o for o, s2 in MATCH.reals.items()
                            if s2 is not self and s2.account == account), None)
-            if not (_reuse or _ros_slot or account in MATCH.account_slot) and (MATCH.roster or MATCH.reals):
-                self.send_field(build_notify_field_kick())
-                log.info("conv=%08x 拒绝进场 account=%d（roster=%s, reals=%s）→ #10 爆满提示",
-                         self.conv, account, MATCH.roster, sorted(MATCH.reals))
-                return
+            if MATCH.mode == MODE_TEAM:
+                if not (_reuse or _ros_slot or account in MATCH.account_slot) and (MATCH.roster or MATCH.reals):
+                    self.send_field(build_notify_field_kick())
+                    log.info("conv=%08x 拒绝进场 account=%d（roster=%s, reals=%s）→ #10 爆满提示",
+                             self.conv, account, MATCH.roster, sorted(MATCH.reals))
+                    return
+            elif _reuse is None and account not in MATCH.account_slot:
+                _free = [o for o in _real_slot_order() if o not in MATCH.reals]
+                if not _free:
+                    self.send_field(build_notify_field_kick())
+                    log.info("conv=%08x 限时赛满员 %d 人 → 拒绝 account=%d",
+                             self.conv, len(MATCH.reals), account)
+                    return
             self._reset_match_state()
             grid, manor_entries = build_initial_manors()
             if not new_match:                       # 迟到者：把**当前领地**放进 #1（否则只看到自家初始领地）
@@ -1641,7 +1774,8 @@ class FieldSession:
             _remain = MATCH_LIMIT_MS
             if MATCH.join_ms:
                 _remain = max(0, MATCH_LIMIT_MS - (now_ms() - MATCH.join_ms))
-            succeed = build_answer_join_room_succeed(scene_id=1, map_field=0, flag=2,
+            succeed = build_answer_join_room_succeed(scene_id=1, map_field=0,
+                                                      flag=(1 if MATCH.mode == MODE_LIMIT else 2),
                                                       field10=_remain,
                                                       manor_count=len(TEAM_SPAWNS),
                                                       manor_grid=grid, extra=manor_entries,
@@ -1665,6 +1799,7 @@ class FieldSession:
                 AI_POS.pop(oid, None)
                 AI_DEAD.discard(oid)
                 MATCH.ai_dead_until.pop(oid, None)              # ★防"真人坑位被假人重生夺舍"
+                MATCH.ai_spawned.pop(oid, None)                 # ★限时赛：该坑位归真人（AI 渐增不再占它）
                 log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
             team = SLOT_TEAM[oid]
             self.object_id = oid
@@ -1726,16 +1861,22 @@ class FieldSession:
                     team_id=_s.manor_index + 1,
                     equip_id=int.from_bytes(_c[14:16], "little") if len(_c) >= 16 else 1,
                     player_data=_c))
-            for _o in sorted(SLOT_TEAM):     # ★占位 AI 补齐**所有**未被真人占用的坑位（避免队伍名单出现空洞 → 客户端卡死）
+            _ai_present = (sorted(MATCH.ai_spawned) if MATCH.mode == MODE_LIMIT
+                           else [o for o in sorted(SLOT_TEAM) if o not in MATCH.reals])
+            # ★占位 AI：团队战=补齐**所有**空坑（避免名单空洞→客户端卡死）；
+            #   限时赛=只补**已按时间线生成**的（AI 渐增，见 `_limit_ai_ramp`）。
+            for _o in _ai_present:
                 if _o in MATCH.reals:
                     continue
                 _t, _ix = SLOT_TEAM[_o], SLOT_IDX[_o]
                 _sx, _sy = TEAM_SPAWNS[_t]
-                _px = (min(MANOR_W - 1, _sx + 2 + 3 * _ix), _sy)
+                _px = (min(MANOR_W - 1, _sx + (0 if MATCH.mode == MODE_LIMIT else 2 + 3 * _ix)), _sy)
                 AI_POS[_o] = _px
+                _ai_id = MATCH.ai_spawned.get(_o, 0)
                 self.send_field(build_notify_player_create(
                     object_id=_o, pos=_px,
-                    name=TEAM_NAMES[_t][_ix], account_id=0, team_id=_t + 1, equip_id=2 + _t))
+                    name=(f"AI{_ai_id}" if MATCH.mode == MODE_LIMIT and _ai_id else TEAM_NAMES[_t][_ix]),
+                    account_id=0, team_id=_t + 1, equip_id=2 + _t))
             # ★把自己广播给已在场的人
             self.broadcast(build_notify_player_create(
                 object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
@@ -2116,6 +2257,7 @@ def main():
                              len(k.rcv_queue), k.rmt_wnd, k.srx_rto, k.probe)
         if now - last_bc >= 1000:
             last_bc = now
+            _limit_ai_ramp()             # ★限时赛 AI 渐增（2026-10-10；团队模式下为 no-op）
             # 对局倒计时：到点 → 结算（类型 0=时间到）。这是最可靠的结束条件。
             # 对局倒计时（Match 级统一）：到点 → 所有会话**一起**结算（避免两客户端倒计时不同 / 先到的单独结算）
             if MATCH.join_ms and (now - MATCH.join_ms) >= MATCH_LIMIT_MS:

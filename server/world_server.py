@@ -203,6 +203,22 @@ def _persist(account: str, save: bytearray):
         log.warning("persist save failed: %s", e)
 
 
+# ---- 本局模式（Field 新局读取）2026-10-10 ----
+# 0 = 团队战（3 队 × 2，nRoomType=2）；1 = 限时赛 / 自由混战 FFA（nRoomType=1，10 人）
+FIELD_MODE_PATH = SAVE_DIR / "field_mode.json"
+MRT_LIMIT = 0          # eMRT_Limit（CCreateTeam.nType）
+MRT_TEAM = 1           # eMRT_Team
+
+
+def _write_field_mode(mode: int):
+    try:
+        FIELD_MODE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        FIELD_MODE_PATH.write_text(
+            json.dumps({"mode": mode, "ts": int(time.time() * 1000)}), "utf-8")
+    except OSError as e:  # noqa: BLE001
+        log.warning("field_mode write failed: %s", e)
+
+
 # ---- 战斗表情（CBattleFaceData @5993：u32 条数 @+24，条目 {u8 id, u8 used}[150] @+28）2026-10-09 ----
 FACE_BASE = 5993
 FACE_MAX = 150
@@ -457,6 +473,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     account_id = DEFAULT_ACCOUNT_ID
     sync_task: asyncio.Task | None = None
     save: bytearray | None = None
+    my_team_type = MRT_TEAM           # ★本连接创建的"队伍类型"（0=限时/FFA 1=团队；CCreateTeam 设置）
 
     try:
         # 1) 连接后主动下发 OnWorldConnect
@@ -534,6 +551,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 else:
                     team_type = body[8] if len(body) >= 9 else 0
                     result_type = 1
+                my_team_type = team_type       # ★记住本连接的模式（限时/团队）
                 member = {"account_id": account_id, "name": save_nickname(save),
                           "head_icon": save_headicon(save),
                           "skill_id": save_skill_id(save),
@@ -549,19 +567,29 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
                 log.info("-> #5 CTeamResult (leave)")
             elif msg_id == C2W_START_MATCH_TEAM:
                 global _mm_task
-                writer.write(build_answer_start_match_team())
-                await writer.drain()
-                _mm_queue[account_id] = writer
-                _cap = len(_mm_policy_order())
-                if len(_mm_queue) >= _cap and _mm_task is not None:
-                    # ★满员提前关窗（TODO ①）：队列已达本场容量 → 不等满 10s，立即结束预备窗
-                    _mm_task.cancel()
-                    _mm_task = asyncio.create_task(_mm_flush_after_window(0))
-                    log.info("-> #17 预备窗提前结束（已满 %d 人）", len(_mm_queue))
-                elif _mm_task is None:
-                    _mm_task = asyncio.create_task(_mm_flush_after_window())
-                log.info("-> #17 CAnswerStartMatchTeam（预备窗 %.0fs 内聚合，当前 %d 人）",
-                         MATCH_PREP_WINDOW, len(_mm_queue))
+                if my_team_type == MRT_LIMIT:
+                    # ★限时赛 / FFA（nRoomType=1）：**没有匹配队列** —— 立刻写模式 + 下发 `#17`+`#4`，
+                    #   直接进 Field（2026-10-10）。Field 侧按 `saves/field_mode.json` 跑 240s/10 人/AI 渐增。
+                    _write_field_mode(1)
+                    writer.write(build_answer_start_match_team())
+                    writer.write(build_field_info(FIELD_HOST, FIELD_PORT, FIELD_KEY))
+                    await writer.drain()
+                    log.info("-> #17+#4 限时赛(FFA) 立即进 Field: account=%d", account_id)
+                else:
+                    _write_field_mode(0)
+                    writer.write(build_answer_start_match_team())
+                    await writer.drain()
+                    _mm_queue[account_id] = writer
+                    _cap = len(_mm_policy_order())
+                    if len(_mm_queue) >= _cap and _mm_task is not None:
+                        # ★满员提前关窗（TODO ①）：队列已达本场容量 → 不等满 10s，立即结束预备窗
+                        _mm_task.cancel()
+                        _mm_task = asyncio.create_task(_mm_flush_after_window(0))
+                        log.info("-> #17 预备窗提前结束（已满 %d 人）", len(_mm_queue))
+                    elif _mm_task is None:
+                        _mm_task = asyncio.create_task(_mm_flush_after_window())
+                    log.info("-> #17 CAnswerStartMatchTeam（预备窗 %.0fs 内聚合，当前 %d 人）",
+                             MATCH_PREP_WINDOW, len(_mm_queue))
             elif msg_id == C2W_STOP_MATCH_TEAM:
                 _mm_queue.pop(account_id, None)
                 writer.write(build_answer_stop_match_team())
