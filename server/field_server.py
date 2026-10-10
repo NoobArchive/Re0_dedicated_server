@@ -662,6 +662,27 @@ def split_team_manor_owners(team: int):
             TERRITORY_OWNER[i2] = m_a if ((x2 + y2) & 1) == 0 else m_b
 
 
+def broadcast_manor_cells(manor_index: int, skip=None) -> int:
+    """把某 manor **当前全部领地格**用 `#17` 补发给在场会话（返回格数）。
+
+    用于**重连/重进**：客户端处理 `#2`（同 objectID 存在）时会先把旧玩家从 manor 移除
+    （`CManor::RemovePlayer`）→ 对方客户端上该玩家的**领地（和线）消失**；本函数把领地在 `#2` 之后补回去。
+    用 `_squares_for` 贪心分解成正方形（多格 `Init`），按会话 `send_field_many` 合批。
+    """
+    cells = [(i % MANOR_W, i // MANOR_W) for i in range(len(TERRITORY))
+             if TERRITORY[i] != 0xFF and (TERRITORY[i] >> 4) == manor_index]
+    if not cells:
+        return 0
+    msgs = [build_notify_manor_create(manor_index + 1, (cx, cy), TEAM_COLORS[manor_index], side, 0)
+            for (cx, cy, side) in FieldSession._squares_for(cells)]
+    for _s in list(SESSIONS.values()):
+        if _s is skip or not _s.joined or _s.finished:
+            continue
+        _s.send_field_many(msgs)
+    log.info("broadcast_manor_cells manor=%d cells=%d msgs=%d", manor_index, len(cells), len(msgs))
+    return len(cells)
+
+
 CONCRETE_KILL_RANGE = 3    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；原版 magic7 p1=2，
                            #   服务端放宽到 3 以容忍客户端 AI 位置/取整误差 —— 见 TODO 实测）
 
@@ -1994,6 +2015,12 @@ class FieldSession:
             self.color = TEAM_COLORS[team]
             self.last_px = TEAM_SPAWNS[team]
             _new_spot = None
+            _restore_manor = None
+            if _reuse is not None or _prior is not None:
+                # ★重连/重进（同一坑位回来）：服务端领地仍在，但**对方客户端**处理这个 `#2`（同 objectID 已存在）
+                #   时会先把旧玩家从 manor 移除（`CManor::RemovePlayer`）→ 对方那侧"领地（和线）丢失"。
+                #   标记稍后（`#2` 广播之后）补发该 manor 的**全量**领地格。
+                _restore_manor = team
             if (territory_score(team) == 0) or _takeover:
                 # ★入局才建领地（不再预建）：在标准出生点生成 (2*half+1)² 初始领地（团队 13×13 / 限时 5×5）。
                 #   `broadcast=False`：广播放到本机 `#2` **之后**——对方客户端处理"新玩家 `#2`"时若需先移除
@@ -2109,6 +2136,9 @@ class FieldSession:
                 broadcast_initial_manor(team, _new_spot, skip=self)
                 log.info("conv=%08x 入局建旗广播 manor=%d oid=%d at (%d,%d)", self.conv, team, oid,
                          _new_spot[0], _new_spot[1])
+            elif _restore_manor is not None:
+                # ★重连/重进：`#2` 之后把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
+                broadcast_manor_cells(_restore_manor, skip=self)
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。

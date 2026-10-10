@@ -74,6 +74,9 @@ class FakeSess:
     def send_field(self, m):
         self.sent.append(m)
 
+    def send_field_many(self, payloads, chunk=48):
+        self.sent.extend(payloads)
+
     def _finish_match(self, t, self_out=False):
         if self.fin:                     # 幂等（模拟真实实现：已预约则不重复）
             return
@@ -679,5 +682,17 @@ assert not _ls.trail_set, "真正的自家领地应正常清 trail（回领地�
 fs.TERRITORY[6 * fs.MANOR_W + 5] = 0xFF
 fs.MATCH.reals.clear()
 print("case39 OK  (轨迹线单元: op=1 不写领地 / 踩线格不误清 trail / 真领地正常清)")
+
+# case 40: 重连/重进 → `#2` 之后补发**全量**领地（broadcast_manor_cells）
+fs._apply_mode(fs.MODE_TEAM)
+fs.territory_reset()
+fs.create_initial_territory(0, 1, fs.TEAM_SPAWNS[0])
+_rs = FakeSess(1, 0)
+fs.SESSIONS[("z", 9)] = _rs
+_n40 = fs.broadcast_manor_cells(0)
+assert _n40 == 169, _n40
+assert _rs.sent and all(m[0] == 17 for m in _rs.sent), _rs.sent[:1]
+fs.SESSIONS.clear(); fs.MATCH.reals.clear()
+print("case40 OK  (重连补发全量领地: #17 x%d)" % len(_rs.sent))
 
 print("ALL OK")
