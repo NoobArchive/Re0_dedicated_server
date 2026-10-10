@@ -54,6 +54,29 @@
 
 ---
 
+## 2026-10-10 — 崩溃根因定位（"空旗被重建后再触碰"）+ 两个候选修复（待决策）
+
+- 结合 7 份 tombstone（t16~t22；其中 **6 份同签名**：`edi`=`CManor::RemoveLinesByPlayer`、fault **0xC**）与 IDA 复核，
+  链路完整：
+  1. `CManor::RemovePlayer`（@`0x33e90e`）在**玩家集清空**（`[manor+0x4C]==0`）时尾调 `vtable[6]`
+     （`0x33E9B2 LDR R3,[R5,#0x4C]` / `0x33E9B4 CBNZ R3,locret` / `0x33E9BE LDR R3,[R3,#0x18]` / `BX R3`）——
+     即"该旗被删除"（领地视觉随之消失正是这条）；
+  2. 我们**用同一个 manorID** 重建（`#17`）→ `CGameScene::AddManor` 按 id 查树 → 命中**已释放/悬挂**的 manor 对象
+     → `Init` 往已释放内存写 unit；新玩家 `#2` 也按 id 绑到该对象；
+  3. 之后任何"移除该玩家"（再次死亡 / `/ForceCloseField` 重进的 `#2` / 结算拆场）→ `CManor::RemoveLinesByPlayer`
+     （@`0x33e8b0`）读行表头 `[manor+0x2C]`；**合法空旗此值应为 `manor+0x24`**（构造函数/`RemoveLine` 空表分支都这么写），
+     实测为 0 ⇒ 对象已被复用为别的内存 ⇒ `sub_43BF2C(0)` 读 `[0+0xC]` ⇒ **fault 0xC**。
+  - 这也解释"团战从不崩"：团战每旗 2 人，死后旗不空 → `vtable[6]` 不触发。
+- **两个候选修复（未开工，待用户拍板）**：
+  1. **`manorID`-per-life（服务端）**：重生/顶替不复用旧 id（`#17` 与 `#2 team_id` 用新 id）→ 不再触碰被删旗对象；
+     代价：`#1` 网格是"4bit index → entries"映射，**迟到者**需要把"已迁移"的旗从网格里剔除、改用 `#17` 补发
+     （否则显示成 base-id 幽灵旗）。
+  2. **客户端补丁**：`CManor::RemovePlayer` 尾 `0x33E9B4` 的 `2b b9`（`CBNZ R3, locret`）→ 改无条件返回
+     （`B locret`，`05 e0`）＝不再删除空旗（对象保留）；**但 vtable[6] 同时是"死亡清地"路径** → 需另行补偿清地。
+     或者给 `RemoveLinesByPlayer` 加"表头==0 直接返回"守卫（该函数仅 `0x40` 字节、函数间无空隙 → 需 trampoline/cave）。
+- 另：`/ForceCloseField` 重进后的**即时崩溃**同样是这条链（旧旗被删 → 重进 `#2` 触发移除）。
+  本轮已加的"重连补发全量领地"（`664361a`）解决**显示丢失**，但**无法阻止** `#2` 移除那一步的崩溃。
+
 ## 2026-10-10 — 重连/重进补发领地（修"`/ForceCloseField` 后对方一侧领地丢失"）
 
 - 用户实测：`/ForceCloseField` 断线重进后，**对方一侧**看到该玩家的**领地和轨迹线"丢失"**（重进者本人正常）；

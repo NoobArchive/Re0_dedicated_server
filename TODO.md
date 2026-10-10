@@ -136,13 +136,18 @@
       疑与预建领地时代的分组/刷新有关 —— "入局才建"改动后**待复观察**；仍异常再查客户端排行榜刷新逻辑。
     - [~] "最早进入的真人看不到新加入者的**领地/轨迹线**"：二测已正常；另加"迟到者补旗"（顶替已死 AI 时）。
       **轨迹线同步仍未做**（协议没有轨迹同步；团队战轨迹短、未暴露）。
-    - [~] **真人死亡/结算时客户端崩溃**（2026-10-10 三轮实测 + 6 份 tombstone）：签名两类，都指向"manor/line
-      状态已被清空"：① `CManor::RemoveLinesByPlayer`（fault 0xC；`edi` 恒=该函数|1）——t16/t18（误杀场景）、
-      t20（迟到者的 manor 在对方客户端被"顶替移除"清空后、其死亡处理再触碰）；② `CManorLine::~CManorLine`
-      （t21，结算拆场销毁行对象）。**已修触发源**：静止豁免（t18 场景）+ 迟到者重建（t20 场景）→ 待复测。
-      若结算崩（t21 类）仍复现，候选：① 重生换**新 manorID**（`#17`/`#2 team_id` 换新 id，客户端新建干净
-      manor）；② 客户端补丁（`RemoveLinesByPlayer` 容忍空头 / 行销毁前判空）。**复现时抓 `/data/tombstones`**
-      （t16~t21 已留档：`_agent-sandbox-network/_crash` + 本机 Temp `re0_crash`）。
+    - [~] **真人死亡/结算时客户端崩溃**（2026-10-10 三轮实测 + 7 份 tombstone）：根因已定位（见 changelog 同日
+      "崩溃根因定位"条目）：**空旗被 `CManor::RemovePlayer` 尾调 `vtable[6]` 删除后，我们用同一 manorID
+      重建（`#17`）→ 命中已释放对象 → 下一次移除该玩家时 `RemoveLinesByPlayer` 读 `[manor+0x2C]==0` → fault 0xC**。
+      团战因"死后旗不空"从不崩。**两个候选**（待用户拍板）：
+      ① 服务端 `manorID`-per-life（重生/顶替代不复用旧 id；迟到者网格需把迁移旗剔除 + `#17` 补发）；
+      ② 客户端补丁（`CManor::RemovePlayer` 尾 `0x33E9B4` `2b b9`→`05 e0` 不删空旗 / 或 `RemoveLinesByPlayer`
+      表头守卫，需 cave）。**复现时抓 `/data/tombstones`**（t16~t22 已留档：`_agent-sandbox-network/_crash` +
+      本机 Temp `re0_crash`）。
+    - [ ] **迟到者初始领地"双方显示不一致"**（2026-10-10 用户实测）：服务端日志显示迟到者（oid5）与其领地都在
+      标准出生点 `(60,60)`（`create_initial_territory`+`#17` 一致），故差异疑在**客户端入局落位**（客户端自己的
+      出生点/绑定逻辑 vs `#2` 的 pos）。**待用户描述具体差异**（或截两边的图对照）后深挖客户端入局路径；
+      重生路径两侧一致 ✔（`#2` 在已有场景里按 pos 落位）。
   - **`--team-split` 与房间类型**：`--team-split`/`RE0_TEAM_SPLIT` 目前**只影响 nRoomType=2**——
     World 侧只在**团战**路径用 `_mm_policy_order()`（限时路径不写 roster）；Field 侧 `_apply_mode(MODE_LIMIT)`
     会把占坑顺序覆盖成 `1..10`。**预留**：`nRoomType=8`（私人团战）/`10`（团战赛事）需"开局前在 World 定队与成员"
