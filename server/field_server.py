@@ -358,6 +358,7 @@ class Match:
         self.roster: dict[int, int] = {}             # ★World 预备窗名单 {Field坑位oid: 账号}（2026-10-09）
         self.account_slot: dict[int, int] = {}       # ★本局 账号→坑位（重连复用；2026-10-09）
         self.teams_out: set[int] = set()             # ★Match 级出局队伍（唯一权威；2026-10-08 第7轮）
+        self.trusteeship: set[int] = set()           # ★断线托管坑位（掉线真人保留角色、不 AI 顶替；2026-10-10）
         self.pending_broadcasts: list = []           # ★延迟广播 [(due_ms, payload)]（死亡后清尸体/轨迹；2026-10-09）
         self.mode = MODE_TEAM                        # ★本局模式（0=团队 1=限时/FFA；2026-10-10）
         self.ai_spawned: dict[int, int] = {}         # ★限时赛：已生成的 AI {坑位oid: aiconfig id}
@@ -401,6 +402,7 @@ def territory_reset():
     MATCH.roster.clear()
     MATCH.account_slot.clear()
     MATCH.teams_out.clear()
+    MATCH.trusteeship.clear()
     MATCH.pending_broadcasts.clear()
     MATCH.started = True
     MATCH.join_ms = now_ms()
@@ -1181,6 +1183,7 @@ class FieldSession:
         self.level = 1                  # 对局内等级
         self._ctx = b""                 # 本局 SPlayerContex（跨会话广播 #2 时给其他人用）
         self.dead = False               # 本机是否处于死亡/等待重生
+        self.disconnected = False        # ★断线托管：会话已回收但坑位保留（限时赛；2026-10-10）
         self.respawn_at = 0             # 重生时刻 now_ms()
         self.finished = False           # 对局是否已结束（避免重复结算）
         self.finish_deadline = None     # 结算预约时刻（None=未预约；到点由主循环 _finish_commit）
@@ -1750,6 +1753,7 @@ class FieldSession:
         self.exp = 0
         self.level = 1
         self.dead = False
+        self.disconnected = False
         self.respawn_at = 0
         self.manor_report_batches = 0
         self.manor_report_cells = 0
@@ -2102,6 +2106,11 @@ class FieldSession:
                 # ★重连/重进（同一坑位回来）：服务端领地仍在 → 沿用**当前** manorID（不新建 id）；
                 #   对方客户端处理这个 `#2`（同 objectID 已存在）时会先把旧玩家从 manor 移除
                 #   （`CManor::RemovePlayer`）→ 对方那侧"领地（和线）丢失" → `#2` 之后再补发全量领地格。
+                #   ★位置：沿用断线前的位置（旧会话/托管坑位里存着）——否则本机重生到出生点、对方仍在原位置（实测不一致）。
+                _prev = MATCH.reals.get(oid)
+                if _prev is not None and _prev is not self:
+                    self.last_px = _prev.last_px
+                MATCH.trusteeship.discard(oid)               # ★解除断线托管
                 self.manor_id = manor_id_of(team)
                 _restore_manor = team
             if (territory_score(team) == 0) or _takeover or (team not in MATCH.manor_live):
@@ -2583,7 +2592,16 @@ def main():
             if now - _s.last_seen_ms > 30000:
                 SESSIONS.pop(_k, None)
                 for _o in [o for o, rs in MATCH.reals.items() if rs is _s]:
-                    MATCH.reals.pop(_o, None)
+                    if MATCH.mode == MODE_LIMIT:
+                        # ★断线托管（2026-10-10 用户口径）：**不销毁角色、不用新 AI 顶替**——
+                        #   坑位留在 `MATCH.reals`（旧会话的 last_px/领地仍有效），AI 渐增的 `_free`
+                        #   会跳过它；对方客户端那份角色对象原样保留（停在原地=「停留不动」）。
+                        #   名牌"连接中/托管中"由客户端自驱（`FieldReconnectTime=3000` 客户端自己重连）。
+                        _s.disconnected = True
+                        MATCH.trusteeship.add(_o)
+                        log.info("conv=%08x 掉线托管：保留坑位 %d（不销毁/不 AI 顶替）", _s.conv, _o)
+                    else:
+                        MATCH.reals.pop(_o, None)
                 if not MATCH.reals:
                     MATCH.started = False
                 write_field_state()                       # ★会话回收 → 更新 busy（2026-10-09）
