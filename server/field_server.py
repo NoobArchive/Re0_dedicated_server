@@ -726,10 +726,12 @@ def alloc_manor_id(manor_index: int) -> int:
     return mid
 
 
-def build_join_grid():
+def build_join_grid(own_index: "int | None" = None):
     """构造 `#1` 的领地快照：把**已迁移**（客户端 manorID ≠ 索引+1）的旗格剔除 → (grid, migrated)。
 
-    `migrated = {manor 索引: 当前 manorID}`：调用方在 `#1`/`#2` 之后用 `#17` 给**本机**补发这些旗
+    `own_index`：**本机自己的旗也剔除**（2026-10-10 用户实测：入局时靠 `#1` entries/grid 建的旗**颜色不对**，
+    而重生时用 `#17` 建的旗颜色正确 → 让入局也统一走 `#17`）。
+    `migrated = {manor 索引: 当前 manorID}`：调用方在 `#1` 之后用 `#17` 给**本机**补发这些旗
     （网格的 4bit index 只能映射到 entries 的基 id；迁移过的旗若走网格会显示成 base-id 幽灵旗）。
     """
     grid = bytearray(TERRITORY)
@@ -740,7 +742,7 @@ def build_join_grid():
             continue
         m = v >> 4
         live = MATCH.manor_live.get(m, m + 1)
-        if live != m + 1:
+        if live != m + 1 or m == own_index:
             grid[i] = 0xFF
             migrated[m] = live
     return bytes(grid), migrated
@@ -2127,7 +2129,7 @@ class FieldSession:
                         create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2],
                                                  manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
-            grid, _migrated = build_join_grid()      # ★#1 快照（已迁移的旗剔除，稍后 #17 补发）
+            grid, _migrated = build_join_grid(self.manor_index)   # ★本机自己的旗也剔除（改走 #17，颜色才正确）
             manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。

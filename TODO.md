@@ -155,6 +155,11 @@
       是客户端既定行为，与我们的颜色无关；真正决定"能否认领"的是 **`m_nManorID` = ctx `SPC_TEAM_ID`**。
       已修：per-life 换 id 时同步改写 `SPC_TEAM_ID`（`ctx_with_team(..., manor_id=self.manor_id)`，join/respawn）。
       **待复测**：迟到者能否在自己的 5×5 上继续圈地/出线。
+      ▸ 2026-10-10 复测：**入局后本地能拉线成领地 ✓**（认领已通）；但**入局的旗颜色不对**（重生后的旗颜色正确）
+      → 已改：`build_join_grid(own_index)` 把本机自己的旗也剔除、改用 `#17` 补发（与重生同路径）。待复测。
+      ▸ 另：**断线重连的即时崩溃仍未解**（新 tombstone t25/t26：fault **0x124** = 读**空玩家指针的 manor 字段**
+      `player+0x124`；t24：`CManorLine::~CManorLine` fault 0x5）。旧的 fault-0xC（RemoveLinesByPlayer）**已不再出现**。
+      重连崩溃的连锁：对方崩溃 → 会话回收 → AI 顶替其坑位（用户看到"真人被 AI 替代且无领地" ✓ 日志证实）。
   - **`--team-split` 与房间类型**：`--team-split`/`RE0_TEAM_SPLIT` 目前**只影响 nRoomType=2**——
     World 侧只在**团战**路径用 `_mm_policy_order()`（限时路径不写 roster）；Field 侧 `_apply_mode(MODE_LIMIT)`
     会把占坑顺序覆盖成 `1..10`。**预留**：`nRoomType=8`（私人团战）/`10`（团战赛事）需"开局前在 World 定队与成员"
