@@ -54,6 +54,12 @@
 
 ---
 
+## 2026-10-10 — 限时赛"出局拒绝重进"（F2C #10 NotifyFieldKick）
+
+- 用户四测：被出局玩家仍能进**同一场**（以"无领地形态"出现，且在场玩家看不到其角色）。
+- 修：入局准入新增——本局**未关闭**前，坑位曾在 `MATCH.teams_out` 的账号 → 回 `#10 NotifyFieldKick` 并断开。
+- 配套：`_maybe_close_match()` 关局时一并 `MATCH.teams_out.clear()`（否则新一局首个入场会被误挡）。自测 41 例。
+
 ## 2026-10-10 — 结算页 AI 名称改为**本局结束时的快照**（修"AI_4_11 仅一方可见 / AI6/AI7-10 回退名"）
 
 - 根因：`ai_display_name()` 取 `MATCH.ai_spawned/ai_seq`；两个会话的 `_finish_commit` 之间若发生了新局

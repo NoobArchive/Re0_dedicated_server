@@ -360,6 +360,7 @@ def _maybe_close_match():
              sorted(MATCH.reals), sorted(MATCH.trusteeship))
     MATCH.reals.clear()
     MATCH.trusteeship.clear()
+    MATCH.teams_out.clear()          # ★本局结束 → 出局名单也清（否则"出局拒绝重进"会误挡新一局的正常入场）
     MATCH.started = False
 
 
@@ -2132,6 +2133,15 @@ class FieldSession:
                          if MATCH.mode == MODE_TEAM else None)
             _reuse = next((o for o, s2 in MATCH.reals.items()
                            if s2 is not self and s2.account == account), None)
+            # ★出局拒绝重进（2026-10-10 四测）：本局**未关闭**前，坑位已"出局"的账号不得重进
+            #   （否则会以"无领地形态"混入，且在场的人看不到其角色）。 → F2C #10 NotifyFieldKick（HideMsg 气泡+断线）。
+            _known = (_reuse if _reuse is not None
+                      else (_ros_slot if _ros_slot is not None else MATCH.account_slot.get(account)))
+            if _known is not None and SLOT_TEAM.get(_known) in MATCH.teams_out:
+                self.send_field(build_notify_field_kick())
+                log.info("conv=%08x 拒绝重进 account=%d：坑位 %d 已出局（teams_out=%s）→ #10",
+                         self.conv, account, _known, sorted(MATCH.teams_out))
+                return
             if MATCH.mode == MODE_TEAM:
                 if not (_reuse or _ros_slot or account in MATCH.account_slot) and (MATCH.roster or MATCH.reals):
                     self.send_field(build_notify_field_kick())
