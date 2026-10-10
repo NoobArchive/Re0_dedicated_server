@@ -346,18 +346,23 @@ def write_field_state():
 
 
 def _maybe_close_match():
-    """★一场打完/无人在场 → **关闭本局**（清 `reals`/托管/`started`），让下一位进入者开**新局**。
+    """★一场打完/无人在场 → **关闭本局**（清 `reals`/托管/`teams_out`/`started`），让下一位进入者开**新局**。
 
     ⚠️ 起因（2026-10-10）：**断线"托管"**会把掉线真人留在 `MATCH.reals`（其 `finished` 仍为 False），
     于是有新人进来时 `new_match` 会被判成"旧局续" → `MATCH.join_ms` 陈旧 → **倒计时 0 → 立即结算 → 反复循环**。
     这里：**当没有任何"已加入且未结算"的在场会话**时复位本局。
+    ★2026-10-10 四测补：**"坑位已出局"的会话也不算活跃**——否则"出局后客户端断开（`_finish_commit` 没跑成）"
+    会让本局**永远关不掉** → 下一局被判成"旧局续" → 复用未清场的 Field（旧领地/计分/AI 残留）。
     """
-    if any(s.joined and not s.finished for s in SESSIONS.values()):
+    _live = [s for s in SESSIONS.values()
+             if s.joined and not s.finished
+             and SLOT_TEAM.get(s.object_id) not in MATCH.teams_out]
+    if _live:
         return
     if not MATCH.started and not MATCH.reals:
         return
-    log.info("MATCH CLOSED: 无未结算在场会话 → 复位（reals=%s trusteeship=%s）",
-             sorted(MATCH.reals), sorted(MATCH.trusteeship))
+    log.info("MATCH CLOSED: 无未结算在场会话 → 复位（reals=%s trusteeship=%s teams_out=%s）",
+             sorted(MATCH.reals), sorted(MATCH.trusteeship), sorted(MATCH.teams_out))
     MATCH.reals.clear()
     MATCH.trusteeship.clear()
     MATCH.teams_out.clear()          # ★本局结束 → 出局名单也清（否则"出局拒绝重进"会误挡新一局的正常入场）
