@@ -1835,6 +1835,11 @@ class FieldSession:
         self.finish_type = settlement_type
         self.finish_self_out = self_out
         self.finish_deadline = now_ms() + FINISH_GRACE_MS
+        # ★结算名快照（2026-10-10 四测）：AI 显示名取自本局生成时的 `ai_spawned/ai_seq`；若两会话的 `_finish_commit`
+        #   之间发生了新局 `territory_reset` 把它们清掉，后结算方会回退成 `AI<oid>`（用户实测 4/6/7-10）。
+        #   这里在**本局结束那一刻**冻结一份（同一 tick 内所有会话取到同一份）供 `_finish_commit` 取名。
+        self._settle_ai = dict(MATCH.ai_spawned)
+        self._settle_aiseq = dict(MATCH.ai_seq)
         log.info("conv=%08x FINISH scheduled type=%d selfOut=%s in %dms (grace for late C2F #12)",
                  self.conv, settlement_type, self_out, FINISH_GRACE_MS)
 
@@ -1863,6 +1868,16 @@ class FieldSession:
             combo = sess.combo_score + sess.combo_score * sess.magic_score_bonus(2) // 10000
             return area + sess.kill_score + combo, area, combo
 
+        _snap_spawn = getattr(self, "_settle_ai", None) or MATCH.ai_spawned
+        _snap_seq = getattr(self, "_settle_aiseq", None) or MATCH.ai_seq
+
+        def _ainame(_oid):
+            """AI 显示名：优先用**本局结束时的快照**（见 `_finish_match`），避免被新局 `territory_reset` 清掉。"""
+            _aid = _snap_spawn.get(_oid)
+            if _aid:
+                return f"AI_{_snap_seq.get(_oid, 0)}_{_aid}"
+            return ai_display_name(_oid)
+
         def _slot_data(oid):
             """坑位（1..6）显示数据：真人 → 真实账号/名字/头像/皮肤/个人分；占位 AI → 名额+领地分。"""
             team, ix = SLOT_TEAM.get(oid, 0), SLOT_IDX.get(oid, 0)
@@ -1874,7 +1889,7 @@ class FieldSession:
                         "equip_id": int.from_bytes(c[14:16], "little", signed=True) if len(c) >= 16 else 1,
                         "head_icon_id": int.from_bytes(c[12:14], "little", signed=True) if len(c) >= 14 else 0,
                         "ladder_star": 0, "all_score": all_score}
-            return {"account_id": 0, "name": ai_display_name(oid), "object_id": oid,
+            return {"account_id": 0, "name": _ainame(oid), "object_id": oid,
                     "equip_id": 2 + team, "head_icon_id": 0, "ladder_star": 0,
                     "all_score": member_area(oid)}
 
@@ -1889,7 +1904,7 @@ class FieldSession:
             s2 = MATCH.reals.get(oid)
             if s2 is not None and s2.joined:
                 return ctx_name(s2._ctx)
-            return ai_display_name(oid)
+            return _ainame(oid)
 
         # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
         battle_info = []

@@ -54,6 +54,13 @@
 
 ---
 
+## 2026-10-10 — 结算页 AI 名称改为**本局结束时的快照**（修"AI_4_11 仅一方可见 / AI6/AI7-10 回退名"）
+
+- 根因：`ai_display_name()` 取 `MATCH.ai_spawned/ai_seq`；两个会话的 `_finish_commit` 之间若发生了新局
+  `territory_reset`（清掉注册表），**后结算方**就回退成限时 `TEAM_NAMES`（`AI<oid>`，用户实测 6/7~10）。
+- 修：`_finish_match()`（本局结束那一刻，同一 tick 内所有会话都取到）冻结 Match 级快照
+  `self._settle_ai/_settle_aiseq`；`_finish_commit` 经 `_ainame()` **优先用快照**。自测 41 例。
+
 ## 2026-10-10 — 限时赛出局 → 排行榜**除名**（不再 0 分占位）
 
 - `broadcast_score()`：`MODE_LIMIT`（含 nRoomType 7 私人限时 / 9 限时赛事）下，`teams_out` 的坑位**直接跳过、
