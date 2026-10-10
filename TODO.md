@@ -8,6 +8,13 @@
 
 ## 2026-10-10（四测反馈，待处理）
 
+- [x] **轨迹线同步**（迟到者/重连者看不到"别人正在画的线"）：逆向发现 **`#1` 的 manor 条目本来就带"线段"**
+  （`CPlayerClient::SetCurLine@0x394EDC` 全程序唯一调用点 `0x389318` 就在 `#1` handler 的条目循环里，
+  客户端会 `GetPlayerByObjectID→CreateManorLine→逐格 AddUnit→SetCurLine`）；**根因** = 服务端把
+  `TEAM_COLORS[idx]`（非 0）填在 **`hasLine`** 位且 nCells=0 → 客户端对每坑位 `SetCurLine(player, NULL)`（清线）。
+  修：`build_manor_entries(line_cells)` 发 `hasLine=1 + sess.trail`（**纯服务端、无需客户端补丁**）→ `775345c`；
+  自测 **case43**（43 例全过）。**待实测**：双端一方画线、另一方入局/重连可见；**AI 的线未纳入**；`val` 语义待确认。
+
 - [~] **`fault 0x124` 仍未根除**：t30（15:35，bop，击杀最后一个 AI + 圈满全场时）仍 `fault 0x124`/`esi=3`（`CManor::AddManorUnit` peer-kill）。
   原子批（`7460193`）**减少但未消尽**。下一步：把 **join 路径**的 `#17`+`#2` 也原子化（当前只保证顺序、未同批）；
   并排查还有哪条 `#17` 会"单独建旗"。

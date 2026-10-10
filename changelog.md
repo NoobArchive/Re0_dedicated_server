@@ -7,6 +7,23 @@
 > `## 先前做出的更改` 下，除给老 TODO 标状态外不再改动；老 TODO 完成时在其后补提交哈希。
 > 请在每次更改注明更改哈希，“我突然意识到我不可能预知提交哈希”，过去合并交的方式是错误的。
 
+## 2026-10-10 — ★轨迹线同步（**纯服务端即可，无需客户端补丁**）（`775345c`）
+
+- 症状（用户）：迟到者/重连者看不到"别人正在画的线"。
+- 逆向（详见 `docs/__next-session/NEXT-SESSION-13.md` §0.5/§1）：`CPlayerClient::SetCurLine@0x394EDC` 全程序
+  **只有 1 个调用点**（`0x389318`），就在 **`#1 AnswerJoinRoomSucceed` handler（`0x388C50`）** 的 manor 条目循环
+  （`0x389142`）末尾 —— **客户端本来就会从 `#1` 重建线**。条目布局：
+  `[u16 objectID][u8 a][u8 b][u8 hasLine][u16 nCells] + nCells×(u8 x,u8 y,u8 val)`；
+  处理链：`GetPlayerByObjectID(0x3365C4)` → 首格 `CreateManorLine(0x33DEC4)` → 其余格 `line->vtable[+0x14]` →
+  收尾 `hasLine` 时 `SetCurLine(player, line)`。
+- **根因**：`build_manor_entries()` 把 `TEAM_COLORS[idx]`（非 0）填在 **`hasLine`** 位、且 nCells=0 → 客户端会对
+  **每个坑位** `SetCurLine(player, NULL)` —— **把线清掉**。
+- 修（`775345c`）：`build_manor_entries(line_cells)` → `hasLine=1` + 该玩家 `sess.trail`（当前在手线格，3B/格）；
+  入局处按 `MATCH.reals` 收集 trail 传入；`a/b` 一律 0（语义未定、客户端不读）。
+- 自测：**case43** 回归（布局 + 无线时 `hasLine=0`；旧实现必挂）→ `smoke_field7` **43 例全过**；field 已重启。
+- ⏳ 待实测：双端（bop + bili）一方画线、另一方入局/重连是否可见；⚠️ **AI 的线未纳入**（服务端只跟踪真人 `sess.trail`）；
+  `val=1` 为猜值（`0x33DC04(unit,val)` 语义未确认，显示异常再逆）。
+
 ## 2026-10-10 — 修：完胜规则B（全灭 zhuWin）**仅"全场唯一真人"时生效**（`ab51431`）
 
 - 用户口径（2026-10-10 四测反馈）：规则B（除一人外全部死亡/同在重生 CD → 幸存者完胜）**仅在"场内只有一位真人玩家"时有效**；
