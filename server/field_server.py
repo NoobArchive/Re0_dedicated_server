@@ -344,6 +344,24 @@ def write_field_state():
         pass
 
 
+def _maybe_close_match():
+    """★一场打完/无人在场 → **关闭本局**（清 `reals`/托管/`started`），让下一位进入者开**新局**。
+
+    ⚠️ 起因（2026-10-10）：**断线"托管"**会把掉线真人留在 `MATCH.reals`（其 `finished` 仍为 False），
+    于是有新人进来时 `new_match` 会被判成"旧局续" → `MATCH.join_ms` 陈旧 → **倒计时 0 → 立即结算 → 反复循环**。
+    这里：**当没有任何"已加入且未结算"的在场会话**时复位本局。
+    """
+    if any(s.joined and not s.finished for s in SESSIONS.values()):
+        return
+    if not MATCH.started and not MATCH.reals:
+        return
+    log.info("MATCH CLOSED: 无未结算在场会话 → 复位（reals=%s trusteeship=%s）",
+             sorted(MATCH.reals), sorted(MATCH.trusteeship))
+    MATCH.reals.clear()
+    MATCH.trusteeship.clear()
+    MATCH.started = False
+
+
 class Match:
     """一场对局。现阶段只维护一场（MATCH），但状态已全部收拢，便于将来多场/多模式/多真人。"""
 
@@ -1874,6 +1892,7 @@ class FieldSession:
         log.info("conv=%08x MATCH FINISHED type=%d myAll=%d area=%d kill=%d(%d) combo=%d maxCombo=%d coins=%d -> field_result_%d.json",
                  self.conv, settlement_type, my_all, my_area, self.kill_score, self.kill_count,
                  _combo, self.max_combo, self.pickup_coin, self.account)
+        _maybe_close_match()      # ★全员结算完 → 关局（否则托管残局会让下一局判成旧局）
 
     def send_manor_fill(self, cells):
         """把服务端算出的新增领地格子用 F2C #17 **入队**，由主循环按节奏摊开发送。
@@ -2033,7 +2052,10 @@ class FieldSession:
             # ★匹配（现阶段）：所有客户端进同一场 MATCH；真人按槽位表占坑，其余坑 = 占位 AI。
             #   本场没有"别人在打" → 视为新一场，重置对局状态（领地/水晶/掉落/真人表）。
             others = [s for _o, s in MATCH.reals.items() if s is not self and s.joined and not s.finished]
-            new_match = (not MATCH.started) or (not others)
+            # ★限时局：本局时间已走完 → 直接当新局（防"托管残局的陈旧 join_ms → 倒计时 0 → 立即结算 → 循环"）
+            _expired = (MATCH.mode == MODE_LIMIT and MATCH.join_ms
+                        and (now_ms() - MATCH.join_ms) >= MATCH_LIMIT_MS)
+            new_match = (not MATCH.started) or (not others) or bool(_expired)
             if new_match:
                 territory_reset()
                 MATCH.roster = _ros                       # ★World 预备窗名单（无/过期 → 回退占坑顺序）
@@ -2609,8 +2631,7 @@ def main():
                     _s.disconnected = True
                     MATCH.trusteeship.add(_o)
                     log.info("conv=%08x 掉线托管：保留坑位 %d（不销毁/不 AI 顶替）", _s.conv, _o)
-                if not MATCH.reals:
-                    MATCH.started = False
+                _maybe_close_match()                      # ★会话回收后：若已无未结算在场会话 → 关局
                 write_field_state()                       # ★会话回收 → 更新 busy（2026-10-09）
                 log.info("session removed (idle 30s): conv=%08x addr=%s", _s.conv, _s.addr)
         # 每轮：推进各会话 KCP、摊发排队的 #17、定期广播排行榜（兼作保活）
