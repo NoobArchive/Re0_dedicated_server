@@ -49,6 +49,7 @@ class FakeSess:
         self.last_px = (80, 80)
         self.last_move_ms = fs.now_ms()   # ★测试默认"在移动"（对撞窗口）；静止用例单独设置更旧的值
         self.level = 1
+        self.exp = 0
         self.magic_active = {}
         self.manor_id = 1
         self.outbox = []

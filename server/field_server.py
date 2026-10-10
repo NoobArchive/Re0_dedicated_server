@@ -81,6 +81,7 @@ EXP_UNIT_ID_BASE = 1000     # 服务端自己指定的 unit objectID 基
 EXP_LEVELS = (0, 200, 600, 1200, 2000, 3000, 4200, 5600, 7200, 9000)
 # constant.txt Rebirth = 3000：死亡后重生倒计时（ms）
 REBIRTH_MS = 3000
+DEATH_EXP_KEEP = 70          # ★死亡保留的经验百分比（掉 100-x %）：2026-10-10 用户口径"掉部分经验+降级"；可调
 # 队伍与成员命名（A=我们，B/C=对手；每队 2 人）：TEAM_NAMES[team][member]
 TEAM_NAMES = (("A1", "A2"), ("B1", "B2"), ("C1", "C2"))
 # team -> 成员 objectID（我们的 1 是真人，A2=4；B1=2,B2=5；C1=3,C2=6）
@@ -1505,6 +1506,10 @@ class FieldSession:
             return
         victim.dead = True
         victim.respawn_at = now_ms() + REBIRTH_MS
+        # ★死亡惩罚（2026-10-10 用户口径）：**掉部分经验 + 相应降级**（原来 HUD 直接归零=回解放前）。
+        #   比例 `DEATH_EXP_KEEP` 可调（现=保留 70%）；等级按 `exp_to_level` 回落。
+        victim.exp = victim.exp * DEATH_EXP_KEEP // 100
+        victim.level = exp_to_level(victim.exp)
         victim.trail.clear()                          # ★死后清轨迹（防"双"残留格被踩 → 误杀；2026-10-09）
         victim.trail_set.clear()
         victim._prev_cell = None
@@ -1631,6 +1636,10 @@ class FieldSession:
         self.send_field(build_notify_player_data(object_id=self.object_id, equip_id=equip,
                                                  flag=lvl, skill_value=self.skill_id))
         self.send_field(build_notify_cooldown_done(self.skill_id))
+        # ★重生重设**对局内**经验/等级（2026-10-10）：`#2` 带的是存档 ctx，若不重发这两个属性，
+        #   HUD 会回落到存档基线（用户现象"死亡直接清零/回解放前"）。这里回填服务端权威值（已在死亡时扣减）。
+        self.send_field(build_notify_property_change(6, self.exp))    # eSPT32_Exp=6
+        self.send_field(build_notify_property_change(7, self.level))  # eSPT32_Level=7
         log.info("conv=%08x RESPAWN oid=%d at %s", self.conv, self.object_id, self.last_px)
 
     def exp_unit_claim(self, cx: int, cy: int):
@@ -2529,6 +2538,8 @@ class FieldSession:
                         killer = None
                 self.dead = True
                 self.respawn_at = now_ms() + REBIRTH_MS
+                self.exp = self.exp * DEATH_EXP_KEEP // 100      # ★死亡惩罚：掉部分经验 + 降级
+                self.level = exp_to_level(self.exp)
                 self.trail.clear()                   # ★死后清轨迹（防残留格被踩误杀；2026-10-09）
                 self.trail_set.clear()
                 self._prev_cell = None
