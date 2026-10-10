@@ -256,13 +256,15 @@ LIMIT_SPAWNS = ((15, 15), (60, 15), (105, 15), (15, 60), (60, 60),
 
 
 def load_field_mode() -> int:
-    """读 World 写的本局模式（`saves/field_mode.json`，60s 内有效）→ 0/1（缺失/过期 → 团队）。"""
+    """读 World 写的本局模式（`saves/field_mode.json`）→ 0/1（缺失 → 团队）。
+
+    ★2026-10-10：**不再按 60s 过期**。World 每次开局都会写（团战 0 / 限时 1），所以文件总反映"最近一次
+    请求的模式"；早期"过期回退团队"会导致**Field 重启后客户端重连进错模式**（限时局被当成团战）。
+    """
     import json
     try:
         d = json.loads((SAVE_DIR / "field_mode.json").read_text("utf-8"))
     except (OSError, ValueError):
-        return MODE_TEAM
-    if epoch_ms() - int(d.get("ts", 0)) > 60000:
         return MODE_TEAM
     return MODE_LIMIT if int(d.get("mode", 0)) == MODE_LIMIT else MODE_TEAM
 
@@ -700,30 +702,6 @@ def broadcast_manor_cells(manor_index: int, skip=None, manor_id: "int | None" = 
     log.info("broadcast_manor_cells manor=%d(id=%d) cells=%d msgs=%d only=%s",
              manor_index, _mid, len(cells), len(msgs), None if only is None else only.object_id)
     return len(cells)
-
-
-def _trail_moves(oid: int, trail, speed: int = 0):
-    """把一条**有序轨迹**（格列表）压成若干**轴对齐** `#4` 移动（同行/列连续段合并成一次）。"""
-    msgs = []
-    n = len(trail)
-    if n < 2:
-        return msgs
-    i = 0
-    while i < n - 1:
-        x0, y0 = trail[i]
-        j = i + 1
-        if trail[j][0] == x0:                       # 竖直线段
-            while j + 1 < n and trail[j + 1][0] == x0:
-                j += 1
-            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=(x0, trail[j][1]), speed=speed))
-        elif trail[j][1] == y0:                     # 水平线段
-            while j + 1 < n and trail[j + 1][1] == y0:
-                j += 1
-            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=(trail[j][0], y0), speed=speed))
-        else:                                       # 非轴对齐（不该出现）→ 单格
-            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=trail[j], speed=speed))
-        i = j
-    return msgs
 
 
 def manor_id_of(manor_index: int) -> int:
@@ -2230,30 +2208,15 @@ class FieldSession:
                                                        name=ctx_name(ctx), account_id=account,
                                                        team_id=self.manor_id, equip_id=equip,
                                                        player_data=ctx))
-            # ★A1'：对**其他真人**，若其当前有轨迹线，则其 `#2` **从轨迹起点**建（`trail[0]`），随后用
-            #   `#4` 回放到当前格 → 让本机本地模拟把"别人正在画的线"重画出来（`Position Not Line` 校验要求
-            #   第一跳 from = 玩家当前位，故必须先落到起点）。**本机自线不回放**（A1 实测自身 #4 会卡死）。
-            _replays = []
             for _o, _s in list(MATCH.reals.items()):
                 if _o == oid:
                     continue
                 _c = _s._ctx
-                _tr = _s.trail
-                _pos = _tr[0] if _tr else _s.last_px
                 self.send_field(build_notify_player_create(
-                    object_id=_o, pos=_pos, name=ctx_name(_c), account_id=_s.account,
+                    object_id=_o, pos=_s.last_px, name=ctx_name(_c), account_id=_s.account,
                     team_id=manor_id_of(_s.manor_index),
                     equip_id=int.from_bytes(_c[14:16], "little") if len(_c) >= 16 else 1,
                     player_data=_c))
-                if _tr:
-                    _replays.append((_o, list(_tr), _s.last_px))
-            for _o, _tr, _last in _replays:               # ★把"别人轨迹"用 `#4` 回放给本机
-                for _m in _trail_moves(_o, _tr):
-                    self.send_field(_m)
-                if _last != _tr[-1]:
-                    self.send_field(build_notify_player_move_to(_o, from_px=_tr[-1], to_px=_last))
-            if _replays:
-                log.info("conv=%08x 重放他人线：%d 人（A1'）", self.conv, len(_replays))
             _ai_present = (sorted(o for o in MATCH.ai_spawned if o not in MATCH.ai_dead_until)
                            if MATCH.mode == MODE_LIMIT
                            else [o for o in sorted(SLOT_TEAM) if o not in MATCH.reals])

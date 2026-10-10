@@ -9,6 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # Re0_dedicated_server/
 from server import field_server as fs
 
+# ★测试环境固定团队模式（2026-10-10：`field_mode.json` 不再 60s 过期 → 必须显式写回，避免沿用上次的限时模式）
+try:
+    fs.SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    (fs.SAVE_DIR / "field_mode.json").write_text('{"mode": 0, "ts": 0}', "utf-8")
+except OSError:
+    pass
+fs._apply_mode(fs.MODE_TEAM)
+
 
 class FakeSess:
     def __init__(self, oid, team, dead=False):
@@ -549,7 +557,7 @@ fs.SAVE_DIR.mkdir(parents=True, exist_ok=True)
 _mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
 assert fs.load_field_mode() == fs.MODE_LIMIT
 _mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms() - 999999}), "utf-8")
-assert fs.load_field_mode() == fs.MODE_TEAM, "过期应回退团队"
+assert fs.load_field_mode() == fs.MODE_LIMIT, "不再过期：沿用上次模式（修'重启后重连进错模式'）"
 _mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_LIMIT)
 assert fs.MATCH.mode == fs.MODE_LIMIT
