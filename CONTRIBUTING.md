@@ -2,7 +2,7 @@
 
 ## 代码指南
 
-实现不完全正确但当前开发测试阶段中必须使用的妥协代码应明确注释标注 HACKHACK yyMMddHHmm <提交者名称>
+ - HACK 代码：实现不完全正确但当前开发测试阶段中必须使用的妥协代码应明确注释标注 HACKHACK yyMMddHHmm <提交者名称> hack原因，最佳实现方式
 
 ## 有用的资源
 
@@ -16,6 +16,18 @@
 - `"D:\粉刷匠大作战\2608新的逆向计划！\Gamma引擎相关\FORMAT-NOTES.md"` - Gamma 引擎打包格式解析
 - `"D:\粉刷匠大作战\2608新的逆向计划！\Gamma引擎相关\gamma_formats.py"` - 相关实用工具脚本，可用于打包文件
 - `/storage/emulated/0/MT2/mcp/re0_apks/` - 客户端 APK 包体存放位置，请始终使用最新包体（最后修改时间）
+
+## 模拟器环境
+
+```
+> adb devices
+List of devices attached
+emulator-5558   device
+```
+
+允许使用 Root 权限
+
+MT MCP 需 adb forward 8787 端口，http://127.0.0.1:8787/mcp
 
 ## 客户端打包须知
 
