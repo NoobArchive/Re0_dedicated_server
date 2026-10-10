@@ -8,13 +8,15 @@
 
 ## 2026-10-10（四测反馈，待处理）
 
-- [~] **轨迹线同步**（迟到者/重连者看不到"别人正在画的线"）：逆向发现 **`#1` 的 manor 条目本来就带"线段"**
-  （`CPlayerClient::SetCurLine@0x394EDC` 全程序唯一调用点 `0x389318` 就在 `#1` handler 的条目循环里，
-  客户端会 `GetPlayerByObjectID→CreateManorLine→逐格 AddUnit→SetCurLine`）；**根因之一** = 服务端把
-  `TEAM_COLORS[idx]`（非 0）填在 **`hasLine`** 位且 nCells=0 → 客户端对每坑位 `SetCurLine(player, NULL)`（清线）。
-  ▸ 首版 `775345c` 实现后**实测崩/ANR**（两处坑：`#1` payload 超 shell 帧 1023B 上限 → 流错位；
-  条目方向掩码填 0 → `nCells==1` 时客户端 `0x3891AA` 死循环）→ **已 revert**，二次实现 `9afadb9`：
-  方向按实算 + 线格总预算 140（取线尾）+ `hasLine` 语义；自测 case43（43 例全过）。**待实测**（双端）。
+- [ ] **轨迹线同步**（迟到者/重连者看不到"别人正在画的线"）：逆向发现 `#1` 的 manor 条目本来就带"线段"
+  （`CPlayerClient::SetCurLine@0x394EDC` 唯一调用点 `0x389318` 在 `#1` handler 的条目循环里，
+  客户端会 `GetPlayerByObjectID→CreateManorLine→逐格 AddUnit→SetCurLine`）。
+  ▸ 两次尝试（`775345c` / `9afadb9`）均**实测崩/卡死** → 决定性证据：客户端 `#1` 期望的结构与**服务端实际发送的完全不同**
+  （客户端期望 `[4,4,1,1,4,4,2,1][217 ctx][1 manorCount][条目…][玩家记录 217+12B…][道具段]`；服务端发的是
+  `[sceneID8][roomType1][field10 4][manorCount1][itemCount2][compLen4][comp…]`，客户端一直越界读，**旧版靠流尾零填充侥幸能跑**，
+  任何追加字节都会让"记录计数"读到非零 → 循环失控）。**`#1` 路线放弃**。
+  ▸ **改走 re0hook `#0x40` 独立消息**（客户端用 C 调 `CreateManorLine@0x392B04`/`AddUnit@0x392CE4`/`SetCurLine@0x394EDC`，
+  取单元 `0x336672`、按 id 取人 `0x3365C4`）—— 隔离、不动核心协议；计划见 docs/__next-session/NEXT-SESSION-13.md §2。
 
 - [~] **`fault 0x124` 仍未根除**：t30（15:35，bop，击杀最后一个 AI + 圈满全场时）仍 `fault 0x124`/`esi=3`（`CManor::AddManorUnit` peer-kill）。
   原子批（`7460193`）**减少但未消尽**。下一步：把 **join 路径**的 `#17`+`#2` 也原子化（当前只保证顺序、未同批）；
