@@ -702,6 +702,54 @@ def broadcast_manor_cells(manor_index: int, skip=None, manor_id: "int | None" = 
     return len(cells)
 
 
+def _trail_moves(oid: int, trail, speed: int = 0):
+    """A1：把一条**有序轨迹**（格列表）压成若干**轴对齐** `#4` 移动（同行/列连续段合并成一次）。"""
+    msgs = []
+    n = len(trail)
+    if n < 2:
+        return msgs
+    i = 0
+    while i < n - 1:
+        x0, y0 = trail[i]
+        j = i + 1
+        if trail[j][0] == x0:                       # 竖直线段
+            while j + 1 < n and trail[j + 1][0] == x0:
+                j += 1
+            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=(x0, trail[j][1]), speed=speed))
+        elif trail[j][1] == y0:                     # 水平线段
+            while j + 1 < n and trail[j + 1][1] == y0:
+                j += 1
+            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=(trail[j][0], y0), speed=speed))
+        else:                                       # 非轴对齐（不该出现）→ 单格
+            msgs.append(build_notify_player_move_to(oid, from_px=(x0, y0), to_px=trail[j], speed=speed))
+        i = j
+    return msgs
+
+
+def replay_trails_to(target):
+    """A1（重连重画线，KISS 试作）：把每个真人的**当前轨迹**当成一串 `#4` **只发给 target**，
+    让 target 的本地模拟重新把线画出来（其它客户端不受影响、保留原有的线）。
+
+    注意：`#4` 正常是 `exclude_self`（本机自己那条线由本机输入驱动）；这里**也回放 target 自己的线**试一次，
+    不行再单独处理。返回发送的消息数。
+    """
+    sent = 0
+    for oid, s in list(MATCH.reals.items()):
+        if not s.joined or s.finished or s.dead:
+            continue
+        msgs = _trail_moves(oid, s.trail)
+        # 末段对齐到"当前格"（正常 `advance` 已把当前格入轨迹；此处保险）
+        if s.trail and s.last_px != s.trail[-1]:
+            msgs.append(build_notify_player_move_to(oid, from_px=s.trail[-1], to_px=s.last_px))
+        if not msgs:
+            continue
+        target.send_field_many(msgs)
+        sent += len(msgs)
+    if sent:
+        log.info("conv=%08x 重连重画线：轨迹回放 #4 x%d", target.conv, sent)
+    return sent
+
+
 def manor_id_of(manor_index: int) -> int:
     """manor 索引 → 当前**客户端 manorID**（未建旗时 = `索引+1` 基 id）。"""
     return MATCH.manor_live.get(manor_index, manor_index + 1)
@@ -2110,6 +2158,8 @@ class FieldSession:
                 _prev = MATCH.reals.get(oid)
                 if _prev is not None and _prev is not self:
                     self.last_px = _prev.last_px
+                    self.trail = list(_prev.trail)           # ★重连继承旧轨迹（服务端权威判死 + A1 回放都要）
+                    self.trail_set = set(_prev.trail_set)
                 MATCH.trusteeship.discard(oid)               # ★解除断线托管
                 self.manor_id = manor_id_of(team)
                 _restore_manor = team
@@ -2250,6 +2300,9 @@ class FieldSession:
             elif _restore_manor is not None and not _skip_others:
                 # ★重连/重进：`#2` 之后把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
                 broadcast_manor_cells(_restore_manor, skip=self, manor_id=self.manor_id)
+            # ★A1（重连重画线）：把每个真人的当前轨迹用 `#4` **只发给本机** → 本地模拟重画线
+            if _restore_manor is not None:                    # = 重连/重进分支
+                replay_trails_to(self)
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
