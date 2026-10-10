@@ -667,11 +667,9 @@ print("case37 OK  (对撞窗口: 静止豁免 / 双动对撞双亡)")
 #   （2026-10-10 修正：`#2` 建玩家时按 ctx SPC_TEAM_ID 绑 manor(+292)；旗必须先存在，否则 +292=null →
 #    `CPlayer::OnSetPosition` 跳过"线"逻辑 → 对端看不到其轨迹线。旧断言"#17 排在 #2 后"已作废。）
 assert "o not in MATCH.ai_spawned" in _src, "迟到者应优先无 AI 的坑位"
-_i2 = _src.find("broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)")
-_i3 = _src.find("# ★把自己广播给已在场的人")
-assert 0 < _i2 < _i3, ("迟到者的 #17 广播必须排在 #2 **之前**", _i2, _i3)
+assert "_send_manor_player(_mmsg, _pmsg, skip=self)" in _src, "入局建旗必须 #17+#2 **原子同批**"
 assert _src.find("create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False") > 0
-print("case38 OK  (迟到者: 无 AI 坑位优先 + 领地重建 #17 排在 #2 之前)")
+print("case38 OK  (迟到者: 无 AI 坑位优先 + 入局 #17+#2 原子同批)")
 
 # case 39: 轨迹线单元不污染领地：op=1 若在自家 trail 里 → 不写 TERRITORY；advance 不因"线格"误清 trail
 fs._apply_mode(fs.MODE_TEAM)
