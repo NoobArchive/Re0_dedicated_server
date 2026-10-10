@@ -494,20 +494,26 @@ def eval_teams_out():
         # ★限时赛(FFA)：**不判灭队**（死亡→重生，按面积分名次）；但若"**除一队外全部出局**"→ 幸存真人**完胜**结算
         #   （用户口径 2026-10-10：屠全场/其他人都无空地重生时，幸存真人应立即收到"完胜"rank1 结束本局）。
         #   出局 = 重生无空地（真人 `respawn()` / AI 重生循环里入 `MATCH.teams_out`）。
-        _alive = []
+        _alive = []    # 未出局且"有参与者"的队
+        _surv = []     # 其中**未处于死亡/重生 CD**（存活）的队
         for _t, _members in enumerate(TEAM_MEMBER_OIDS):
             if _t in MATCH.teams_out or not _members:
                 continue
             _oid = _members[0]
-            # 只有"该队有参与者"才算存活：真人在场 / 该坑位生成过 AI（含死亡 CD）
             if _oid in MATCH.reals or _oid in MATCH.ai_spawned or _oid in MATCH.ai_dead_until:
                 _alive.append(_t)
+                if not _member_dead(_oid):
+                    _surv.append(_t)
+        _win = None
         if len(_alive) == 1 and len(MATCH.teams_out) >= 2:
-            _t = _alive[0]
-            _sess = MATCH.reals.get(TEAM_MEMBER_OIDS[_t][0])
+            _win = _alive[0]                                  # ★规则A：除一队外全部**出局**（无空地重生）
+        elif len(_surv) == 1 and len(_alive) >= 3 and (len(_alive) - len(_surv)) >= 2:
+            _win = _surv[0]                                   # ★规则B（zhuWin）：除一人外全部**死亡**（同在重生 CD）
+        if _win is not None:
+            _sess = MATCH.reals.get(TEAM_MEMBER_OIDS[_win][0])
             if _sess is not None and _sess.joined and not _sess.finished:
-                log.info("conv=%08x LIMIT 完胜：仅剩 team=%d（真人 oid=%d）", _sess.conv, _t,
-                         TEAM_MEMBER_OIDS[_t][0])
+                log.info("conv=%08x LIMIT 完胜：仅剩 team=%d（真人 oid=%d；出局=%d 死亡数=%d）", _sess.conv,
+                         _win, TEAM_MEMBER_OIDS[_win][0], len(MATCH.teams_out), len(_alive) - len(_surv))
                 _sess._finish_match(2, self_out=False)   # type2=eSettlementType_OthersDie → 强制 rank 1
         return []
     newly = []
@@ -1636,6 +1642,7 @@ class FieldSession:
                     if _s.joined and not _s.finished:
                         _s.send_field(_msg)
                 log.info("conv=%08x RESPAWN 无空地 → 出局 team=%d", self.conv, _t)
+                eval_teams_out()          # ★真人出局后**必须**重跑"仅剩一队→幸存真人完胜"（此前只 AI 那条调了 → 多真人时拍不结算）
                 self._finish_match(2, self_out=True)
                 return
             self.last_px = _spot
