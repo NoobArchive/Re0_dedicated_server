@@ -63,6 +63,9 @@ FILL_CAP = 600            # 单次闭环超过此格数视为"边界圈场"异�
 MATCH_LIMIT_MS = 300000   # 对局时长（scene roomType 2 的 nLimitTime=300000ms）；到点 → 结算(类型0)
 FINISH_GRACE_MS = 1600    # 结算宽限：收到结束信号后等这么久，让客户端最后一批 C2F #12 领地格送达（防"最后一圈"漏结算）
 DEATH_CLEAR_MS = 700      # 死亡后多久补发 #3(killerID=0)：Die 动画放完再清尸体/轨迹/领地（2026-10-09）
+COLLIDE_MOVE_WINDOW_MS = 1200  # ★对撞窗口（2026-10-10）：对方超过这段时间没有**位移上报** → 视为静止，
+                               #   "走过/穿过站着不动的对方"不判对撞（用户实测口径：与经过 AI 表现一致）；
+                               #   只有双方都在移动中的相遇/对穿才双方同死。
 # 三色队伍：颜色 1/3/7（scene_list.xml <colors>）；出生点取 mapID=1 的像素坐标/16
 TEAM_COLORS = [1, 3, 7]
 TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]   # (960,1600),(320,880),(1600,880) /16
@@ -711,6 +714,12 @@ def check_collide_kills():
             if a.manor_index == b.manor_index:
                 continue
             if a.last_px == b.last_px:
+                # ★静止豁免（2026-10-10）：双方都必须在**移动中**才算对撞（与 `_check_player_collide` 同口径；
+                #   否则"站在原地不动被对方走进来"会被 5Hz 兜底采样误杀）。
+                _now = now_ms()
+                if (_now - getattr(a, "last_move_ms", 0) > COLLIDE_MOVE_WINDOW_MS
+                        or _now - getattr(b, "last_move_ms", 0) > COLLIDE_MOVE_WINDOW_MS):
+                    continue
                 a._collide(b)
 
 
@@ -1011,6 +1020,7 @@ class FieldSession:
         self.last_px = (80, 80)
         self.last_report_cell = None    # ★最近一次 `C2F #12` 领地上报的格（≈玩家当前格，作 last_px 的交叉校验）
         self.last_move_cells = None     # ★最近一次 `C2F #2` 解码出的 (cx,cy,tcx,tcy)（诊断 last_px 被谁覆盖）
+        self.last_move_ms = 0           # ★最近一次**真正位移**的时刻（对撞窗口用；静止 → 旧值）
         self.manor_index = 0
         self.manor_id = 1          # grid 索引 0 ↔ AnswerJoinRoom 第 0 个 entry 的 manorID=1
         self.color = TEAM_COLORS[0]
@@ -1200,12 +1210,19 @@ class FieldSession:
     def _check_player_collide(self, cell):
         """★真人同格/对穿 → 双方同死。在 `C2F #2` **逐格移动**时判（比 5Hz 采样可靠：两真人常"擦身"
         而当前格不同，但走过的格会交叠）。判 `cell` 是否 = 某敌队真人的**当前格**或**刚离开的格**（对穿）。
+
+        ★静止豁免（用户 2026-10-10 实测口径）：对方**长时间没有位移上报**（超 `COLLIDE_MOVE_WINDOW_MS`）
+        时不算对撞——"走进对方领地、从站着不动的对方身上经过"既不杀人也不被杀（与经过 AI 的表现一致）；
+        只有**双方都在移动中**的相遇/对穿才双方同死（修"经过静止对手 → 双方均死 + 受害者客户端崩溃"）。
         """
+        _now = now_ms()
         for _o, v in list(MATCH.reals.items()):
             if v is self or not v.joined or v.dead or v.finished:
                 continue
             if v.manor_index == self.manor_index:      # 队友不判
                 continue
+            if _now - getattr(v, "last_move_ms", 0) > COLLIDE_MOVE_WINDOW_MS:
+                continue                               # ★对方静止 → 不算对撞（穿过/经过都不杀）
             if cell == v.last_px or cell == getattr(v, "_prev_cell", None):
                 self._collide(v)
                 return True
@@ -2098,6 +2115,8 @@ class FieldSession:
                     fx, fy = nx, ny
                     steps += 1
                 self._prev_cell = (cx, cy)
+                if self.last_px != (sx, sy):
+                    self.last_move_ms = now_ms()   # ★对撞窗口：只有**真正位移**才刷新"我在动"
                 self.last_px = (sx, sy)   # ★当前格取**消息里的 pos**（=客户端权威坐标）；
                                           #   不能用步进结果 cx,cy —— 客户端"一步"常是**整段滑动**（如 23→119），
                                           #   步进受 64 步上限截断，会把坐标算到 64 格开外（盾/拾取全错，2026-10-08 实证）

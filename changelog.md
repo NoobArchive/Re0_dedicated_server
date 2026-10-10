@@ -54,6 +54,30 @@
 
 ---
 
+## 2026-10-10 — 对撞静止豁免（修"经过静止对手→双方均死/受害者崩溃"）+ tombstone 崩溃符号化
+
+- **对撞规则修正**（用户实测：进入对方领地、从**站着一动不动**的对方身上经过 → 双方均死，且受害者客户端
+  `com.shandagames.bop.bilibili` 崩溃；以同样方式经过 AI 则无此现象）：
+  - `_check_player_collide` / `check_collide_kills` 增加**静止豁免**：对方超过
+    `COLLIDE_MOVE_WINDOW_MS = 1200ms` 没有**位移上报**（新属性 `last_move_ms`，只在 `C2F #2` 的 `pos`
+    真正变化时刷新）→ 不算对撞（经过/穿过都不杀、也不被杀，与"经过 AI"表现一致）；
+  - 仍**只有双方都在移动**的相遇/对穿才双方同死（保住"空地正面对撞双方同死"）。
+  - 自测 **37 例**（新增 case37 静止豁免/双动双亡；case26/27 的 FakeSess 补默认 `last_move_ms`）。
+- **崩溃符号化（tombstone 16/17/18/19 = 10-10 四次崩溃，同一签名）**：
+  - 现象：`SIGSEGV` fault addr **0xC**；PC 在 Houdini 翻译缓存（`[anon:Mem_0x20000000]`），但**寄存器 `edi`
+    恒为 libShellClient 的 `CManor::RemoveLinesByPlayer`（`0x33e8b0|1`）**；用 guest 栈返回地址逐层
+    `addr - 映射基址 → 文件偏移` 后在 IDB 符号化，还原出两条完整调用链（入口不同、终点相同）：
+    - 死亡：`Lua脚本 → CByScriptLua::CallByLua → TFunctionWrap0 → CPlayerClient::OnDie → CManor::RemovePlayer → RemoveLinesByPlayer`；
+    - 结算拆场：`… → CPlayerClient::OnRemoveFrScene → CPlayer::OnRemoveFrScene → CManor::RemovePlayer → RemoveLinesByPlayer`。
+  - 机制：`RemoveLinesByPlayer` 遍历 manor 的行树（头 = `manor+0x2C`）；`sub_43BF2C(null)` 首条指令读
+    `[0+0xC]` → 正好 fault 0xC ⇒ **该 manor 已被清空/悬挂**。FFA 一人一旗特有：死亡处理（Die/本地判死）后
+    1 人 manor 被清空，后续（重生 `#2` 重建、结算拆场、二次死亡处理）再触碰即崩。`#3 destroy` / `#2 create`
+    处理器均有 `manor != null`（`player+0x124`）守卫，故根因在"**已清空的 manor 仍被引用**"这一状态。
+  - 下一轮候选：① 先观察静止豁免后是否还复现；② 若复现 → 重生换**新 manorID**（`#17`/`#2 team_id` 用新 id，
+    让客户端新建干净 manor）；③ 或客户端补丁让 `RemoveLinesByPlayer` 容忍空头。复现时抓 `/data/tombstones`。
+  - 方法论留档：`adb root` 后 pull tombstones；`edi=addr-映射基址`；guest 栈候选 = 寄存器附近内存区的
+    4 字节小端值（Thumb 位=1）；再用 IDB `functions.get_at(offset)` 符号化。
+
 ## 2026-10-10 — 限时赛二测修复：5×5 初始领地 + 重生建领地（`#17`）+ AI 命名 + `#17` 参数 IDA 复核
 
 - **初始领地改回 5×5**（solo 口径，用户澄清；上一版误改 1 格）：`TEAM_HALF=2`（`_apply_mode` /

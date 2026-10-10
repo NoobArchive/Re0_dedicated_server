@@ -39,6 +39,7 @@ class FakeSess:
         self.manor_report_cells = 0
         self.color = 1
         self.last_px = (80, 80)
+        self.last_move_ms = fs.now_ms()   # ★测试默认"在移动"（对撞窗口）；静止用例单独设置更旧的值
         self.level = 1
         self.magic_active = {}
         self.manor_id = 1
@@ -607,5 +608,36 @@ fs.MATCH.ai_spawned.clear(); fs.MATCH.ai_seq.clear()
 _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)                            # 收尾恢复团队模式（与 case32 口径一致）
 print("case36 OK  (AI 名 AI_<序号>_<nID> + 恢复团队模式)")
+
+# case 37: 对撞窗口——站着不动的对方不算对撞（走过/穿过都不杀）；双方都在动才双方同死
+class _FakeSess:
+    def __init__(self, oid, manor, px, move_ms):
+        self.conv = 0
+        self.object_id = oid
+        self.manor_index = manor
+        self.last_px = px
+        self.last_move_ms = move_ms
+        self._prev_cell = None
+        self.joined, self.dead, self.finished = True, False, False
+        self.hits = 0
+
+    def _pvp_kill(self, other):
+        self.hits += 1
+        other.dead = True
+
+
+_a = _FakeSess(1, 0, (5, 5), fs.now_ms())
+_b = _FakeSess(2, 1, (6, 5), fs.now_ms() - 5000)      # 静止 5s
+for _s in (_a, _b):                                    # 绑定真实 _collide（内部调双方 _pvp_kill）
+    _s._collide = fs.FieldSession._collide.__get__(_s, _FakeSess)
+fs.MATCH.reals = {1: _a, 2: _b}
+assert fs.FieldSession._check_player_collide(_a, (6, 5)) is False, "静止对方 → 不判对撞"
+assert _a.hits == 0 and _b.hits == 0
+_b.dead = False
+_b.last_move_ms = fs.now_ms()                          # 对方刚动过 → 判对撞（双方同死）
+assert fs.FieldSession._check_player_collide(_a, (6, 5)) is True
+assert _a.hits == 1 and _b.hits == 1, "双方各记一次击杀对方"
+fs.MATCH.reals.clear()
+print("case37 OK  (对撞窗口: 静止豁免 / 双动对撞双亡)")
 
 print("ALL OK")
