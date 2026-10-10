@@ -483,7 +483,25 @@ def eval_teams_out():
     返回本次新出局的队伍列表。
     """
     if MATCH.mode == MODE_LIMIT:
-        return []              # ★限时赛(FFA)：**不判灭队**（死亡→重生，按面积分名次；2026-10-10）
+        # ★限时赛(FFA)：**不判灭队**（死亡→重生，按面积分名次）；但若"**除一队外全部出局**"→ 幸存真人**完胜**结算
+        #   （用户口径 2026-10-10：屠全场/其他人都无空地重生时，幸存真人应立即收到"完胜"rank1 结束本局）。
+        #   出局 = 重生无空地（真人 `respawn()` / AI 重生循环里入 `MATCH.teams_out`）。
+        _alive = []
+        for _t, _members in enumerate(TEAM_MEMBER_OIDS):
+            if _t in MATCH.teams_out or not _members:
+                continue
+            _oid = _members[0]
+            # 只有"该队有参与者"才算存活：真人在场 / 该坑位生成过 AI（含死亡 CD）
+            if _oid in MATCH.reals or _oid in MATCH.ai_spawned or _oid in MATCH.ai_dead_until:
+                _alive.append(_t)
+        if len(_alive) == 1 and len(MATCH.teams_out) >= 2:
+            _t = _alive[0]
+            _sess = MATCH.reals.get(TEAM_MEMBER_OIDS[_t][0])
+            if _sess is not None and _sess.joined and not _sess.finished:
+                log.info("conv=%08x LIMIT 完胜：仅剩 team=%d（真人 oid=%d）", _sess.conv, _t,
+                         TEAM_MEMBER_OIDS[_t][0])
+                _sess._finish_match(2, self_out=False)   # type2=eSettlementType_OthersDie → 强制 rank 1
+        return []
     newly = []
     for team, members in enumerate(TEAM_MEMBER_OIDS):
         if team in MATCH.teams_out:
@@ -2737,8 +2755,16 @@ def main():
                                 _spot = create_initial_territory(_team, _oid, TEAM_SPAWNS[_team],
                                                                  manor_id=_mid, broadcast=False)
                                 if _spot is None:
-                                    MATCH.ai_dead_until[_oid] = now + 15000
-                                    log.info("AI respawn postponed (no space): oid=%d", _oid)
+                                    # ★2026-10-10 用户口径：AI 无空地重生 = 像真人一样**直接出局**，不再重试
+                                    #（原来 `+15s` 重试 → 用户看到"`/suicide` 后 AI 又回来"）。
+                                    if _team not in MATCH.teams_out:
+                                        MATCH.teams_out.add(_team)
+                                        _outmsg = build_notify_team_out(TEAM_COLORS[_team])
+                                        for _s in list(SESSIONS.values()):
+                                            if _s.joined and not _s.finished:
+                                                _s.send_field(_outmsg)
+                                        log.info("AI TEAM OUT team=%d（无空地重生）", _team)
+                                        eval_teams_out()      # 触发"仅剩一队→幸存真人完胜"
                                     break
                                 _sx, _sy = _spot
                             else:
