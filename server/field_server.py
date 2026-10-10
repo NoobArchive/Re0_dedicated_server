@@ -449,7 +449,9 @@ def broadcast_score():
     entries = []
     for oid in sorted(SLOT_TEAM):
         if SLOT_TEAM[oid] in MATCH.teams_out:
-            entries.append((oid, 0))            # ★出局队伍：排行归 0（复刻原版"已出局"观感）
+            if MATCH.mode == MODE_LIMIT:
+                continue              # ★限时赛(含 nRoomType 7 私人限时 / 9 限时赛事)：出局 = 排行榜**除名**（用户口径 2026-10-10）
+            entries.append((oid, 0))  # 团队战：出局队排行归 0（保留原行为）
             continue
         sess = MATCH.reals.get(oid)
         if sess is not None and sess.joined:
