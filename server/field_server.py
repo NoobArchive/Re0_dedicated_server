@@ -2592,16 +2592,13 @@ def main():
             if now - _s.last_seen_ms > 30000:
                 SESSIONS.pop(_k, None)
                 for _o in [o for o, rs in MATCH.reals.items() if rs is _s]:
-                    if MATCH.mode == MODE_LIMIT:
-                        # ★断线托管（2026-10-10 用户口径）：**不销毁角色、不用新 AI 顶替**——
-                        #   坑位留在 `MATCH.reals`（旧会话的 last_px/领地仍有效），AI 渐增的 `_free`
-                        #   会跳过它；对方客户端那份角色对象原样保留（停在原地=「停留不动」）。
-                        #   名牌"连接中/托管中"由客户端自驱（`FieldReconnectTime=3000` 客户端自己重连）。
-                        _s.disconnected = True
-                        MATCH.trusteeship.add(_o)
-                        log.info("conv=%08x 掉线托管：保留坑位 %d（不销毁/不 AI 顶替）", _s.conv, _o)
-                    else:
-                        MATCH.reals.pop(_o, None)
+                    # ★断线托管（**全局，不限模式**；2026-10-10 用户口径）：会话回收时**保留坑位与角色**，
+                    #   **不销毁角色、不用新 AI 顶替**——坑位留 `MATCH.reals`（旧会话 last_px/领地仍有效），
+                    #   AI 渐增/占位补位的 `_free` 会跳过它；对方客户端那份角色对象原样保留（停在原地）。
+                    #   名牌"连接中/托管中"由客户端自驱（`FieldReconnectTime=3000` 客户端自己重连）。
+                    _s.disconnected = True
+                    MATCH.trusteeship.add(_o)
+                    log.info("conv=%08x 掉线托管：保留坑位 %d（不销毁/不 AI 顶替）", _s.conv, _o)
                 if not MATCH.reals:
                     MATCH.started = False
                 write_field_state()                       # ★会话回收 → 更新 busy（2026-10-09）
