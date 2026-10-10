@@ -54,6 +54,25 @@
 
 ---
 
+## 2026-10-10 — 限时赛二测修复：5×5 初始领地 + 重生建领地（`#17`）+ AI 命名 + `#17` 参数 IDA 复核
+
+- **初始领地改回 5×5**（solo 口径，用户澄清；上一版误改 1 格）：`TEAM_HALF=2`（`_apply_mode` /
+  `build_initial_manors` / `territory_reset`）。
+- **重生建领地**（修"重生时没有创建新的初始领地"）：
+  - 死亡 = **领地消除**：恢复两段式 `#3(id,0)`（撤销 HACKHACK `2610101000`）+ 服务端 `clear_manor_cells()`
+    同步清 TERRITORY/OWNER；
+  - 重生 = `create_initial_territory()`：清旧格 → 出生点附近找整块 5×5 空地 → 写入 + **一条 `#17`** 广播
+    （`size=80`）→ 无空地返回 None → **出局**（`#16` 横幅 + 立即结算）；AI 重生同口径（无空地 15s 后重试）；
+    迟到者顶替"已死 AI"且坑位无领地时也补旗（`extra_recipient` 带还未 `joined` 的本人）。
+- **`#17` 参数 IDA 复核**（`CManor::Init` @`0x33de30` → `CManor::AddManorUnit` @`0x33e424`）：
+  **+13 = unit valuation**（原样进 `CManorUnit::SetValuation`，**不是颜色**；填 0）→ 确认老"幽灵长条/假领地"
+  根因；颜色仅**新建 manor** 时取 **+17**；`size=16`→1 格、`size=80`→以 (x,y) 为中心的 5×5。
+  `responses.build_notify_manor_create` 增 `valuation=0` 参数并改注释。
+- **AI 名称**：限时赛 = `AI_<第几位>_<aiconfig nID>`（本局生成顺序，如 `AI_1_11`）；团队战不变。
+  `MATCH.ai_seq/ai_next_seq`；真人顶替 AI 坑位时一并清。结算/击杀明细的名片同名。
+- 自测 **36 例**（新增 case33 重生清旧格+新建 5×5 / case34 无空地→None / case35 `#17` 载荷 / case36 AI 名）。
+- **待实测**：重生后领地 5×5 正常出现并可继续圈地；出局条件（无空地）；AI 名显示。
+
 ## 2026-10-10 — 限时赛/FFA 首测修复（初始领地 1 格 / 颜色重排 / 死亡不清领地）
 
 - 首测发现（用户）：初始领地仍是团战 13×13；死亡重生后**领地无法重建**；两真人颜色恰好是团战的 1/3。

@@ -143,7 +143,7 @@ def ratio_by_count(combo: int) -> int:
 def build_initial_manors(half: "int | None" = None):
     """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。
 
-    `half` 缺省用当前模式的 `TEAM_HALF`（团队=6→13×13 队领地；限时/FFA=0→每人 1 格）。
+    `half` 缺省用当前模式的 `TEAM_HALF`（团队=6→13×13 队领地；限时/FFA=2→每人 5×5）。
     """
     if half is None:
         half = TEAM_HALF
@@ -261,7 +261,7 @@ def _apply_mode(mode: int):
     global TEAM_HALF
     MATCH.mode = mode
     if mode == MODE_LIMIT:
-        TEAM_HALF = 0                       # ★FFA：每人**1 格**初始领地（团战是 13×13 的队领地）
+        TEAM_HALF = 2                       # ★FFA：每人 **5×5** 初始领地（solo 口径，用户确认；团战是 13×13 队领地）
         TEAM_COLORS = list(LIMIT_COLORS[:LIMIT_MAX])
         TEAM_SPAWNS = [tuple(_s) for _s in LIMIT_SPAWNS[:LIMIT_MAX]]
         TEAM_MEMBER_OIDS = tuple((i,) for i in range(1, LIMIT_MAX + 1))     # 每人=一支"队"
@@ -348,6 +348,8 @@ class Match:
         self.pending_broadcasts: list = []           # ★延迟广播 [(due_ms, payload)]（死亡后清尸体/轨迹；2026-10-09）
         self.mode = MODE_TEAM                        # ★本局模式（0=团队 1=限时/FFA；2026-10-10）
         self.ai_spawned: dict[int, int] = {}         # ★限时赛：已生成的 AI {坑位oid: aiconfig id}
+        self.ai_seq: dict[int, int] = {}             # ★限时赛：AI 名字序号 {坑位oid: 本局第几个生成}
+        self.ai_next_seq = 0
         self.started = False
         self.join_ms = 0
 
@@ -366,6 +368,8 @@ def territory_reset():
     global TERRITORY, TERRITORY_OWNER
     _apply_mode(load_field_mode())          # ★本局模式（World 写的 field_mode.json；60s 内有效；2026-10-10）
     MATCH.ai_spawned.clear()
+    MATCH.ai_seq.clear()
+    MATCH.ai_next_seq = 0
     MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     TERRITORY = MATCH.territory
     MATCH.territory_owner = bytearray([0xFF]) * (MANOR_W * MANOR_H)
@@ -546,6 +550,86 @@ def _safe_spawn_cell(team: int):
     return fallback or (sx, sy)
 
 
+def _manor_of_oid(oid: int):
+    """objectID → manor 索引（真人查会话，AI/占位查坑位表；查不到返回 None）。"""
+    _s = MATCH.reals.get(oid)
+    if _s is not None:
+        return _s.manor_index
+    return SLOT_TEAM.get(oid)
+
+
+def clear_manor_cells(manor_index: int) -> int:
+    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。"""
+    n = 0
+    hi = (manor_index & 0x0F) << 4
+    for i in range(len(TERRITORY)):
+        v = TERRITORY[i]
+        if v != 0xFF and (v & 0xF0) == hi:
+            TERRITORY[i] = 0xFF
+            TERRITORY_OWNER[i] = 0xFF
+            n += 1
+    return n
+
+
+def _find_free_square(center, half: int, max_r: int = 24):
+    """在 center 附近按方环半径递增，找一块整块空（全 0xFF）的 (2*half+1)² 空地；找不到返回 None。"""
+    cx, cy = center
+    for r in range(0, max_r + 1):
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                if max(abs(dx), abs(dy)) != r:
+                    continue                          # 只扫第 r 层方环
+                x, y = cx + dx, cy + dy
+                if x - half < 0 or x + half >= MANOR_W or y - half < 0 or y + half >= MANOR_H:
+                    continue
+                ok = True
+                for yy in range(y - half, y + half + 1):
+                    base = yy * MANOR_W
+                    for xx in range(x - half, x + half + 1):
+                        if TERRITORY[base + xx] != 0xFF:
+                            ok = False
+                            break
+                    if not ok:
+                        break
+                if ok:
+                    return (x, y)
+    return None
+
+
+def create_initial_territory(manor_index: int, oid: int, center, half: "int | None" = None,
+                             extra_recipient=None):
+    """★重生/补旗（2026-10-10 用户规格）：清该 manor 旧格 → 在 center 附近找空地 → 新建初始领地。
+
+    - 写入 TERRITORY/OWNER，并向所有在场会话广播一条 `#17`（`size_blocks=2*half+1` → 一条就是整块）；
+    - `extra_recipient`：还没置 `joined` 的迟到者本人（join 流程里 `#1` 已发、`joined` 未置）；
+    - **没有可用空地 → 返回 None**（调用方按"出局"处理：限时赛出局条件仅有"开局/重生时生成初始领地失败"）。
+    """
+    if half is None:
+        half = TEAM_HALF
+    clear_manor_cells(manor_index)
+    spot = _find_free_square(center, half)
+    if spot is None:
+        return None
+    side = 2 * half + 1
+    x0, y0 = spot[0] - half, spot[1] - half
+    mark = ((manor_index & 0x0F) << 4) | (TEAM_COLORS[manor_index] & 0x0F)
+    for yy in range(y0, y0 + side):
+        base = yy * MANOR_W
+        for xx in range(x0, x0 + side):
+            i = base + xx
+            TERRITORY[i] = mark
+            TERRITORY_OWNER[i] = oid
+    # 一条 `#17`：`CManor::Init` 以 (x,y) 为中心填 size/16 格见方（side=5 → 5×5）；
+    # valuation 填 0（+13，见 responses.build_notify_manor_create 的 IDA 复核注释）。
+    _msg = build_notify_manor_create(manor_index + 1, spot, TEAM_COLORS[manor_index], side, 0)
+    for _s in list(SESSIONS.values()):
+        if not _s.finished and (_s.joined or _s is extra_recipient):
+            _s.send_field(_msg)
+    log.info("create_initial_territory manor=%d oid=%d at (%d,%d) side=%d", manor_index, oid,
+             spot[0], spot[1], side)
+    return spot
+
+
 CONCRETE_KILL_RANGE = 3    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；原版 magic7 p1=2，
                            #   服务端放宽到 3 以容忍客户端 AI 位置/取整误差 —— 见 TODO 实测）
 
@@ -639,6 +723,17 @@ def _limit_ai_target(elapsed_ms: int) -> dict:
     return comp
 
 
+def ai_display_name(oid: int) -> str:
+    """占位 AI 显示名：限时赛 = `AI_<第几位>_<aiconfig nID>`（用户 2026-10-10 要求；
+    将来素材就绪后换 `name.txt` 随机名）；团队战 = 队内语义名（A1/B1/…）。"""
+    aid = MATCH.ai_spawned.get(oid)
+    if MATCH.mode == MODE_LIMIT and aid:
+        return f"AI_{MATCH.ai_seq.get(oid, 0)}_{aid}"
+    t, ix = SLOT_TEAM.get(oid, 0), SLOT_IDX.get(oid, 0)
+    _names = TEAM_NAMES[t] if t < len(TEAM_NAMES) else ()
+    return _names[ix] if ix < len(_names) else f"AI{oid}"
+
+
 def _limit_ai_ramp():
     """★限时赛 AI 渐增（~1Hz，2026-10-10）：按时间线把 AI 补到目标构成（≤ nLimitAi 与空位）。
 
@@ -665,8 +760,10 @@ def _limit_ai_ramp():
         _sx, _sy = TEAM_SPAWNS[_t]
         _px = (min(MANOR_W - 1, _sx), _sy)
         MATCH.ai_spawned[_o] = _aid
+        MATCH.ai_next_seq += 1
+        MATCH.ai_seq[_o] = MATCH.ai_next_seq          # ★名字里的"第几位"（本局生成顺序）
         AI_POS[_o] = _px
-        _msg = build_notify_player_create(object_id=_o, pos=_px, name=f"AI{_aid}",
+        _msg = build_notify_player_create(object_id=_o, pos=_px, name=ai_display_name(_o),
                                           account_id=0, team_id=_t + 1, equip_id=2 + _t)
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished:
@@ -1193,11 +1290,14 @@ class FieldSession:
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished and _s is not skip:
                 _s.send_field(_die)
-        # HACKHACK 2610101000 re0-dev: 限时赛/FFA 下**真人的延迟 destroy** 会触发 `CManor::RemovePlayer`，
-        #   把"一人一旗"的整面领地连轨迹一起清掉 → 重生后无家可回（用户实测）。故限时赛里对**真人**不发 destroy。
-        #   代价：观战方会看到死者残留轨迹线直到其重生再画（下一轮：找"只清轨迹"的消息 或 客户端补丁）。
-        if MATCH.mode == MODE_LIMIT and victim_oid in MATCH.reals:
-            return
+        # ★限时赛/FFA：死亡 = **领地消除**（用户规格）。两段式的延迟 destroy 会在客户端触发
+        #   `CManor::RemovePlayer`（连领地一起清）；服务端在这里同步清 TERRITORY/OWNER，
+        #   重生时再由 `create_initial_territory()` 在出生点附近新建 5×5 初始领地（2026-10-10）。
+        #   （此前"对真人不发 destroy"的 HACKHACK 已撤销——那是缺"重生建领地"时的误判。）
+        if MATCH.mode == MODE_LIMIT:
+            _mi = _manor_of_oid(victim_oid)
+            if _mi is not None:
+                clear_manor_cells(_mi)
         MATCH.pending_broadcasts.append(
             (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0), skip))
 
@@ -1290,9 +1390,29 @@ class FieldSession:
                  [i for i, _, _ in items])
 
     def respawn(self):
-        """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。"""
+        """重生：重发 #2（把本机角色重新创建到出生点）+ #11（SetDirector/StartUp）+ #20（技能键复位）。
+
+        限时赛/FFA（2026-10-10）：重生 = 在出生点附近**新建 5×5 初始领地**（一条 `#17` 广播给所有会话）；
+        附近找不到整块空地 → **出局**（用户规格：出局条件仅有"重生时初始领地生成失败"）→ `#16` 横幅 + 立即结算。
+        """
         self.dead = False
-        self.last_px = self._safe_spawn(self.manor_index)
+        if MATCH.mode == MODE_LIMIT:
+            _t = self.manor_index
+            _spot = create_initial_territory(_t, self.object_id, TEAM_SPAWNS[_t])
+            if _spot is None:
+                self.dead = True
+                self.respawn_at = now_ms() + 3_600_000
+                MATCH.teams_out.add(_t)
+                _msg = build_notify_team_out(TEAM_COLORS[_t])
+                for _s in list(SESSIONS.values()):
+                    if _s.joined and not _s.finished:
+                        _s.send_field(_msg)
+                log.info("conv=%08x RESPAWN 无空地 → 出局 team=%d", self.conv, _t)
+                self._finish_match(2, self_out=True)
+                return
+            self.last_px = _spot
+        else:
+            self.last_px = self._safe_spawn(self.manor_index)
         # ★重生重写队伍归属（2026-10-09）：原来直接下发存档 ctx（team 恒为 1）→ 重生后又变回 A 队
         #   （颜色/排行榜/可被 A 击杀）。与 join 同口径用 `ctx_with_team`。
         ctx = self._ctx if len(self._ctx) >= SPC_SIZE else load_field_contex(self.account)
@@ -1524,7 +1644,7 @@ class FieldSession:
                         "equip_id": int.from_bytes(c[14:16], "little", signed=True) if len(c) >= 16 else 1,
                         "head_icon_id": int.from_bytes(c[12:14], "little", signed=True) if len(c) >= 14 else 0,
                         "ladder_star": 0, "all_score": all_score}
-            return {"account_id": 0, "name": TEAM_NAMES[team][ix], "object_id": oid,
+            return {"account_id": 0, "name": ai_display_name(oid), "object_id": oid,
                     "equip_id": 2 + team, "head_icon_id": 0, "ladder_star": 0,
                     "all_score": member_area(oid)}
 
@@ -1539,8 +1659,7 @@ class FieldSession:
             s2 = MATCH.reals.get(oid)
             if s2 is not None and s2.joined:
                 return ctx_name(s2._ctx)
-            t, ix = SLOT_TEAM.get(oid, 0), SLOT_IDX.get(oid, 0)
-            return TEAM_NAMES[t][ix] if t < len(TEAM_NAMES) else f"AI{oid}"
+            return ai_display_name(oid)
 
         # 击杀明细 battleInfo：结算「击杀次数」是遍历它里“击杀者=我”的条目求和（CWndSettScore）
         battle_info = []
@@ -1813,12 +1932,17 @@ class FieldSession:
                 AI_DEAD.discard(oid)
                 MATCH.ai_dead_until.pop(oid, None)              # ★防"真人坑位被假人重生夺舍"
                 MATCH.ai_spawned.pop(oid, None)                 # ★限时赛：该坑位归真人（AI 渐增不再占它）
+                MATCH.ai_seq.pop(oid, None)
                 log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
             team = SLOT_TEAM[oid]
             self.object_id = oid
             self.manor_index = team
             self.color = TEAM_COLORS[team]
             self.last_px = TEAM_SPAWNS[team]
+            if MATCH.mode == MODE_LIMIT and territory_score(team) == 0:
+                # ★迟到者/顶替已死 AI 的坑位：该 manor 已无领地（AI 死时被清）→ 补发初始领地。
+                #   `#1` 已发 → 这里用 `#17` 广播给所有会话；本机还没置 joined → 用 extra_recipient 带上。
+                create_initial_territory(team, oid, TEAM_SPAWNS[team], extra_recipient=self)
             MATCH.reals[oid] = self
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
             write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
@@ -1885,10 +2009,9 @@ class FieldSession:
                 _sx, _sy = TEAM_SPAWNS[_t]
                 _px = (min(MANOR_W - 1, _sx + (0 if MATCH.mode == MODE_LIMIT else 2 + 3 * _ix)), _sy)
                 AI_POS[_o] = _px
-                _ai_id = MATCH.ai_spawned.get(_o, 0)
                 self.send_field(build_notify_player_create(
                     object_id=_o, pos=_px,
-                    name=(f"AI{_ai_id}" if MATCH.mode == MODE_LIMIT and _ai_id else TEAM_NAMES[_t][_ix]),
+                    name=ai_display_name(_o),
                     account_id=0, team_id=_t + 1, equip_id=2 + _t))
             # ★把自己广播给已在场的人
             self.broadcast(build_notify_player_create(
@@ -2296,12 +2419,21 @@ def main():
                             if _team in MATCH.teams_out:
                                 log.info("AI respawn skipped: oid=%d team=%d out", _oid, _team)
                                 break
-                            _sx, _sy = _safe_spawn_cell(_team)     # ★安全格（别重生在敌方领地）
+                            if MATCH.mode == MODE_LIMIT:
+                                # ★限时赛：重生 = 新建 5×5 初始领地（与真人同口径）；没空地 → 15s 后重试
+                                _spot = create_initial_territory(_team, _oid, TEAM_SPAWNS[_team])
+                                if _spot is None:
+                                    MATCH.ai_dead_until[_oid] = now + 15000
+                                    log.info("AI respawn postponed (no space): oid=%d", _oid)
+                                    break
+                                _sx, _sy = _spot
+                            else:
+                                _sx, _sy = _safe_spawn_cell(_team)     # ★安全格（别重生在敌方领地）
                             AI_POS[_oid] = (_sx, _sy)
                             log.info("AI respawn oid=%d team=%d at (%d,%d)", _oid, _team, _sx, _sy)
                             _m = build_notify_player_create(
                                 object_id=_oid, pos=(_sx, _sy),
-                                name=TEAM_NAMES[_team][list(_members).index(_oid)],
+                                name=ai_display_name(_oid),
                                 account_id=0, team_id=_team + 1, equip_id=2 + _team)
                             for _s in list(SESSIONS.values()):
                                 if _s.joined and not _s.finished:

@@ -829,29 +829,32 @@ def build_notify_create_golds(objects, base_px=None) -> bytes:
     return bytes(b)
 
 
-def build_notify_manor_create(manor_id: int, cell, color: int, size_blocks: int = 1) -> bytes:
+def build_notify_manor_create(manor_id: int, cell, color: int, size_blocks: int = 1,
+                              valuation: int = 0) -> bytes:
     """
-    CF2C_NotifyManorCreate（Field 原生 #17，**每格一条 18 字节**）：
+    CF2C_NotifyManorCreate（Field 原生 #17，18 字节）：
       +0  u8 msgID=17
       +1  u32 manorID
       +5  i16 x（像素，内部 `&0xFFF0` 对齐到 16）
       +7  i16 y（像素）
       +9  u32 sizePixels（= size_blocks*16）
-      +13 u32 保留（原版未用）
+      +13 u32 unitValue
       +17 u8 color
-    handler → `CGameScene::AddManor(id, packed(x,y), size, _, color)`；`size!=0` 时
-    → `CManor::Init(pos, size, color)`：以 (x,y) 像素为中心填 `size/16` 格见方。
-    **`size=16`（size_blocks=1）时正好 1 格**，故逐格发即可精确填充任意形状；
-    manorID 已存在则复用（扩展同一块领地）。`cell=(x_block, y_block)`。
+    handler → `CGameScene::AddManor(id, packed(x,y), size, value, color)`；`size!=0` 时
+    → `CManor::Init(pos, size, value)`：以 (x,y) 像素为中心填 `size/16` 格见方。
+    **`size=16`（size_blocks=1）时正好 1 格**；`size_blocks=5` 一条就是 5×5。
+    manor 已存在则复用（扩展同一块领地；+17 颜色被忽略）。
+
+    ⚠️ 参数语义（2026-10-10 IDA 复核，`libShellClient` `CManor::Init`/`CManor::AddManorUnit`）：
+    **+13 是 unit 的 valuation**（原样进 `CManorUnit::SetValuation`，**不是颜色**；0=`InitRhythmID`，
+    线=3）——乱填（如颜色值）会出"幽灵长条/假领地"（NEXT-SESSION-7 实测）。颜色走 **+17**（建 manor 时用）。
     """
     b = bytearray([17])
     b += (int(manor_id) & 0xFFFFFFFF).to_bytes(4, "little")
     b += (int(cell[0]) * 16).to_bytes(2, "little", signed=True)
     b += (int(cell[1]) * 16).to_bytes(2, "little", signed=True)
     b += (int(size_blocks) * 16).to_bytes(4, "little")
-    # +13 是 Init 的"unit value"（客户端把它当颜色传给 AddManorUnit），必须同时填 color；
-    # 若只在 +17 填、+13 留 0，填充出来的格子会是 0 号色。
-    b += (int(color) & 0xFFFFFFFF).to_bytes(4, "little")
+    b += (int(valuation) & 0xFFFFFFFF).to_bytes(4, "little")
     b += bytes([int(color) & 0xFF])
     return bytes(b)
 

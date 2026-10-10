@@ -556,15 +556,56 @@ fs.MATCH.teams_out.clear(); fs.MATCH.reals.clear()
 assert fs.eval_teams_out() == [], "限时赛不判灭队"
 print("case31 OK  (限时赛/FFA: 模式表/时长/AI 时间线/不判灭队)")
 
-# case 32: 限时赛 territory_reset → 10 块初始领地（每块 13×13），并恢复团队模式
+# case 32: 限时赛 territory_reset → 10 块初始领地（每块 5×5），并恢复团队模式
 fs.MATCH.reals.clear()
 fs.territory_reset()
 assert fs.MATCH.mode == fs.MODE_LIMIT
-assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX, "FFA 每人 1 格初始领地"
+assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX * 25, "FFA 每人 5×5 初始领地"
 assert not fs.MATCH.ai_spawned
 _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 assert fs.MATCH.mode == fs.MODE_TEAM and len(fs.TEAM_COLORS) == 3 and fs.MATCH_LIMIT_MS == 300000
-print("case32 OK  (限时赛初始 10 块领地 + 恢复团队模式)")
+print("case32 OK  (限时赛初始 10 块 5×5 领地 + 恢复团队模式)")
+
+# case 33: 限时赛重生 → 清旧格 + 在出生点新建 5×5 初始领地（`create_initial_territory`）
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
+fs.territory_reset()
+_oid, _t = 3, 2
+_old_i = 5 * fs.MANOR_W + 5
+fs.TERRITORY[_old_i] = (_t << 4) | 0x01
+fs.TERRITORY_OWNER[_old_i] = _oid                       # 模拟"旧领地"（死亡时本应被清）
+_spot = fs.create_initial_territory(_t, _oid, fs.TEAM_SPAWNS[_t])
+assert _spot == fs.TEAM_SPAWNS[_t], "出生点本身是空地 → 原地生成"
+assert fs.TERRITORY[_old_i] == 0xFF, "旧格应被清除"
+assert fs.territory_score(_t) == 25, "重生新建 5×5"
+assert sum(1 for v in fs.TERRITORY_OWNER if v == _oid) == 25, "OWNER 同步 5×5"
+print("case33 OK  (限时赛重生: 清旧格 + 出生点新建 5×5 初始领地)")
+
+# case 34: 出局条件——重生点附近找不到整块空地 → 返回 None（用户规格）
+for _y in range(0, fs.TEAM_SPAWNS[_t][1] + 25):
+    for _x in range(fs.MANOR_W):
+        fs.TERRITORY[_y * fs.MANOR_W + _x] = (1 << 4) | 0x03
+assert fs.create_initial_territory(_t, _oid, fs.TEAM_SPAWNS[_t]) is None, "无空地 → None（判出局）"
+print("case34 OK  (限时赛出局条件: 重生无空地 → None)")
+
+# case 35: `#17` 载荷——+13=valuation(0) / +17=color / size=80 → 5×5（IDA 复核：SetValuation 用 +13）
+_m17 = fs.build_notify_manor_create(3, (10, 20), 5, 5, 0)
+assert len(_m17) == 18 and _m17[0] == 17
+assert int.from_bytes(_m17[1:5], "little") == 3
+assert int.from_bytes(_m17[9:13], "little") == 80
+assert int.from_bytes(_m17[13:17], "little") == 0, "+13 应为 valuation(0) 而非颜色"
+assert _m17[17] == 5, "+17 = 颜色"
+print("case35 OK  (#17: +13=valuation / +17=color / size 5格)")
+
+# case 36: AI 显示名 `AI_<第几位>_<nID>`（用户口径）
+fs.MATCH.ai_spawned.clear(); fs.MATCH.ai_seq.clear(); fs.MATCH.ai_next_seq = 0
+fs.MATCH.ai_spawned[1] = 11; fs.MATCH.ai_seq[1] = 1
+fs.MATCH.ai_spawned[4] = 25; fs.MATCH.ai_seq[4] = 4
+assert fs.ai_display_name(1) == "AI_1_11"
+assert fs.ai_display_name(4) == "AI_4_25"
+fs.MATCH.ai_spawned.clear(); fs.MATCH.ai_seq.clear()
+_mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_TEAM)                            # 收尾恢复团队模式（与 case32 口径一致）
+print("case36 OK  (AI 名 AI_<序号>_<nID> + 恢复团队模式)")
 
 print("ALL OK")
