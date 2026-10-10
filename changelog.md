@@ -54,6 +54,16 @@
 
 ---
 
+## 2026-10-10 — `#17`（旗）+ `#2`（玩家）改为**原子同批**（治 fault 0x124 的"无 owner 旗"窗口）
+
+- 根因窗口：`#17` 建旗与 `#2` 绑玩家若落在**不同 KCP 批**，客户端在两批之间会跑一帧"本地圈地" →
+  踩到一面**尚无 owner 的旗** → `CManor::AddManorUnit` peer-kill 读 `[NULL+0x124]` → **fault 0x124**
+  （t28/t29 圈全场/重生实测）。
+- 修：新增 `_send_manor_player(manor_msg, player_msg, skip)` —— 把两者放进**同一个 `send_field_many` 批**；
+  用于**真人重生 / AI 渐增（`_limit_ai_ramp`）/ AI 重生**（限时赛每次建旗都走它）。真人重生本机用
+  `self.send_field_many([#17, #2])` + 他人 `_send_manor_player(skip=self)`。
+- 另：`load_field_mode` 已去掉 60s 过期（见下条），`#17`→`#2` 顺序修正见上条。自测 41 例。
+
 ## 2026-10-10 — 修"对局无法结束 / 倒计时 0 秒 → 立即结算 → 反复循环"
 
 - 根因：**断线"托管"**把掉线真人留在 `MATCH.reals`（其 `finished` 仍 False）→ 新人进来时 `new_match` 被判成

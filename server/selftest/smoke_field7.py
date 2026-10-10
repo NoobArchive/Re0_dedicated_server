@@ -73,6 +73,10 @@ class FakeSess:
     def magic_drop_bonus(self):
         return 0
 
+    def send_field_many(self, msgs):      # ★原子批（对应真实类"一个 KCP 批"）→ 逐条记录
+        for m in msgs:
+            self.sent.append(m)
+
     # ---- C2F #12 上报用 ----
     def _feed_manor(self, cells):
         """cells: [(x, y, op)] → 走真实 C2F #12 处理器。"""

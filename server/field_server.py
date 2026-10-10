@@ -638,6 +638,22 @@ def broadcast_initial_manor(manor_index: int, spot, half: "int | None" = None, s
             _s.send_field(_msg)
 
 
+def _send_manor_player(manor_msg, player_msg, skip=None):
+    """★把 `#17`（新旗）与其 `#2`（玩家绑定）放进**同一个 KCP 批**发给各会话（原子）。
+
+    否则两者可能落在**不同批次** → 中间插进一帧"本地圈地" → 客户端 `CManor::AddManorUnit` 的 peer-kill
+    分支读到一面**尚无 owner 的旗**（`GetPlayer()` 返回 NULL）→ `[NULL+0x124]` → **fault 0x124**
+    （圈全场/重连时实测：t23/t25/t28/t29）。原子同批可让客户端在同一处理轮里"先建旗后绑人"，中间不插帧。
+    """
+    msgs = [m for m in (manor_msg, player_msg) if m is not None]
+    if not msgs:
+        return
+    for s in list(SESSIONS.values()):
+        if s is skip or not s.joined or s.finished:
+            continue
+        s.send_field_many(msgs)
+
+
 def create_initial_territory(manor_index: int, oid: int, center, half: "int | None" = None,
                              extra_recipient=None, broadcast: bool = True,
                              manor_id: "int | None" = None):
@@ -911,21 +927,20 @@ def _limit_ai_ramp():
         #   （t27 实测：掉线真人被 AI 顶替后，铁头击杀该 AI → 击杀者客户端崩）。
         #   `create_initial_territory(broadcast=True)` 先发新旗的 `#17`，随后 `#2` 的 RemovePlayer 只删旧旗。
         _mid = alloc_manor_id(_t)
-        _spot = create_initial_territory(_t, _o, (_sx, _sy), manor_id=_mid)
+        _spot = create_initial_territory(_t, _o, (_sx, _sy), manor_id=_mid, broadcast=False)
         if _spot is None:
             log.info("LIMIT AI spawn oid=%d ai_id=%d 跳过（出生点附近无空地建旗）", _o, _aid)
             continue
         _sx, _sy = _spot
         _px = (min(MANOR_W - 1, _sx), _sy)
+        _manor_msg = build_notify_manor_create(_mid, _spot, TEAM_COLORS[_t], 2 * TEAM_HALF + 1, 0)
         MATCH.ai_spawned[_o] = _aid
         MATCH.ai_next_seq += 1
         MATCH.ai_seq[_o] = MATCH.ai_next_seq          # ★名字里的"第几位"（本局生成顺序）
         AI_POS[_o] = _px
         _msg = build_notify_player_create(object_id=_o, pos=_px, name=ai_display_name(_o),
                                           account_id=0, team_id=_mid, equip_id=2 + _t)
-        for _s in list(SESSIONS.values()):
-            if _s.joined and not _s.finished:
-                _s.send_field(_msg)
+        _send_manor_player(_manor_msg, _msg)          # ★`#17`+`#2` 原子同批
         log.info("LIMIT AI spawn oid=%d ai_id=%d at %s（共 %d）",
                  _o, _aid, _px, len(MATCH.ai_spawned))
 
@@ -1574,12 +1589,13 @@ class FieldSession:
         附近找不到整块空地 → **出局**（用户规格：出局条件仅有"重生时初始领地生成失败"）→ `#16` 横幅 + 立即结算。
         """
         self.dead = False
+        _manor_msg = None                # ★限时赛重生会建新旗；该 `#17` 与下面的 `#2` 必须**原子同批**（见 `_send_manor_player`）
         if MATCH.mode == MODE_LIMIT:
             _t = self.manor_index
             # ★manorID-per-life：重生的新旗用**本局未用过**的 id（旧旗对象已被客户端删除）
             self.manor_id = alloc_manor_id(_t)
             _spot = create_initial_territory(_t, self.object_id, TEAM_SPAWNS[_t],
-                                             manor_id=self.manor_id)
+                                             manor_id=self.manor_id, broadcast=False)
             if _spot is None:
                 self.dead = True
                 self.respawn_at = now_ms() + 3_600_000
@@ -1592,6 +1608,8 @@ class FieldSession:
                 self._finish_match(2, self_out=True)
                 return
             self.last_px = _spot
+            _manor_msg = build_notify_manor_create(self.manor_id, _spot, TEAM_COLORS[_t],
+                                                   2 * TEAM_HALF + 1, 0)
         else:
             self.manor_id = manor_id_of(self.manor_index)   # 团队战：旗由队伍持久持有，不换 id
             self.last_px = self._safe_spawn(self.manor_index)
@@ -1608,8 +1626,8 @@ class FieldSession:
                                          name=ctx_name(ctx), account_id=self.account,
                                          team_id=self.manor_id, equip_id=equip,
                                          player_data=ctx)
-        self.send_field(_me)
-        self.broadcast(_me, exclude_self=True)      # 让别人也重建我
+        self.send_field_many([m for m in (_manor_msg, _me) if m is not None])   # ★本机：`#17`+`#2` 同批
+        _send_manor_player(_manor_msg, _me, skip=self)                           # ★他人：同批
         self.send_field(build_notify_player_data(object_id=self.object_id, equip_id=equip,
                                                  flag=lvl, skill_value=self.skill_id))
         self.send_field(build_notify_cooldown_done(self.skill_id))
@@ -2706,7 +2724,7 @@ def main():
                                 #   没空地 → 15s 后重试
                                 _mid = alloc_manor_id(_team)
                                 _spot = create_initial_territory(_team, _oid, TEAM_SPAWNS[_team],
-                                                                 manor_id=_mid)
+                                                                 manor_id=_mid, broadcast=False)
                                 if _spot is None:
                                     MATCH.ai_dead_until[_oid] = now + 15000
                                     log.info("AI respawn postponed (no space): oid=%d", _oid)
@@ -2720,9 +2738,10 @@ def main():
                                 object_id=_oid, pos=(_sx, _sy),
                                 name=ai_display_name(_oid),
                                 account_id=0, team_id=_mid, equip_id=2 + _team)
-                            for _s in list(SESSIONS.values()):
-                                if _s.joined and not _s.finished:
-                                    _s.send_field(_m)
+                            _mm = (build_notify_manor_create(_mid, (_sx, _sy), TEAM_COLORS[_team],
+                                                             2 * TEAM_HALF + 1, 0)
+                                   if MATCH.mode == MODE_LIMIT else None)
+                            _send_manor_player(_mm, _m)       # ★`#17`+`#2` 原子同批
                             break
                 # 技能冷却到点 → 给本机 #20（PostEndCooling 复位技能键）
                 for sid in [k for k, until in s.skill_cd.items() if now >= until]:
