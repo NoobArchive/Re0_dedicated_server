@@ -2231,27 +2231,31 @@ class FieldSession:
                     object_id=_o, pos=_px,
                     name=ai_display_name(_o),
                     account_id=0, team_id=manor_id_of(_t), equip_id=2 + _t))
+            # ★广播顺序（2026-10-10 关键修正）：给**他人**的顺序必须是 **先 `#17`（新旗）→ 再 `#2`（玩家）**！
+            #   对方客户端在 `#2` 里用 ctx `SPC_TEAM_ID` 去 `GetManor(id)` 绑定玩家 `+292`；若那一刻旗还不存在
+            #   → `+292=null` → `CPlayer::OnSetPosition` 开头 `if (*(+292)==0) return` 直接跳过"线"逻辑
+            #   → **对方永远看不到该玩家的轨迹线**（迟到者症状），旗颜色也只是"之后才建"的观感。
+            #   本机路径本就是 `#1`/`#17` 在 `#2` 之前（所以本机正常）——这里把**他人**路径对齐。
+            #   per-life 下新 id ≠ 旧旗 id → 随后 `#2` 的 `RemovePlayer` 只清旧旗，不影响新旗。
+            _skip_others = (_reuse is not None) or (_prior is not None and not _takeover)
+            if _new_spot is not None:
+                broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)
+                log.info("conv=%08x 入局建旗广播 manor=%d(id=%d) oid=%d at (%d,%d)", self.conv, team,
+                         self.manor_id, oid, _new_spot[0], _new_spot[1])
+            elif _restore_manor is not None and not _skip_others:
+                # ★重连/重进：把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
+                broadcast_manor_cells(_restore_manor, skip=self, manor_id=self.manor_id)
             # ★把自己广播给已在场的人
             #   ⚠️ 重连/重进（`_reuse`/`_prior` 且坑位没被 AI 顶掉）**不发**这条：对方客户端对"同 objectID 已存在"
             #   的 `#2` 会先 `DestroyPlayer+CManor::RemovePlayer` 再重建——实测就在这一步崩（t25/t26：
             #   fault 0x124 = 读空玩家的 manor 字段）。他们的旧角色对象本来就是活的（人没死、旗还在），
             #   后续 `#4` 会按同一 objectID 把他移动过去，观感正确且不触发那条危险路径。
-            _skip_others = (_reuse is not None) or (_prior is not None and not _takeover)
             if not _skip_others:
                 self.broadcast(build_notify_player_create(
                     object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
                     team_id=self.manor_id, equip_id=equip, player_data=ctx), exclude_self=True)
             else:
                 log.info("conv=%08x 重连：不给其他客户端发重建 #2（避免对方客户端销毁/重建崩溃）", self.conv)
-            if _new_spot is not None:
-                # ★入局建旗广播：必须排在 `#2` **之后**（对方客户端处理"顶替 `#2`"时会先 `RemovePlayer`，
-                #   先发的 `#17` 会被它清掉）；本机已由 `#1`/迁移补发带上 → skip=self。
-                broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)
-                log.info("conv=%08x 入局建旗广播 manor=%d(id=%d) oid=%d at (%d,%d)", self.conv, team,
-                         self.manor_id, oid, _new_spot[0], _new_spot[1])
-            elif _restore_manor is not None and not _skip_others:
-                # ★重连/重进：`#2` 之后把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
-                broadcast_manor_cells(_restore_manor, skip=self, manor_id=self.manor_id)
             # ✗ A1（#4 回放重画线）已回退：实测客户端**不是靠 #4 画远程线**，线没回来；
             #   且自身 #4 回放疑致客户端卡死。彻底解决须 A2（客户端注入），见 changelog/TODO。
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
