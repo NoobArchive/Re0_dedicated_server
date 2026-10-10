@@ -882,15 +882,18 @@ def _limit_ai_ramp():
         _o = _free[0]
         _t = SLOT_TEAM[_o]
         _sx, _sy = TEAM_SPAWNS[_t]
-        # ★manorID-per-life：优先沿用"**未死**的旗"（如中途掉线者留下的、对象仍有效）；
-        #   若该旗已被删除（`manor_live` 无该项，或坑位无领地）→ 分配新 id 并新建 5×5。
-        if _t in MATCH.manor_live and territory_score(_t) > 0:
-            _mid = MATCH.manor_live[_t]
-        else:
-            _mid = alloc_manor_id(_t)
-            _spot = create_initial_territory(_t, _o, (_sx, _sy), manor_id=_mid)
-            if _spot is not None:
-                _sx, _sy = _spot
+        # ★manorID-per-life（2026-10-10 修正）：AI **一律新建旗**，绝不沿用掉线者留下的旧 id。
+        #   对方客户端处理 `#2`(AI，同 objectID 已存在) 时会先 `RemovePlayer(旧真人)` → 旧旗被删空
+        #   （`CManor::RemovePlayer` 尾调 `vtable[6]` 删除该旗）；若沿用同一 id，客户端就创建/绑定到
+        #   **已释放**的旗对象 → 之后击杀该 AI 时 `RemoveLinesByPlayer` 读 `[manor+0x2C]==0` → fault 0xc
+        #   （t27 实测：掉线真人被 AI 顶替后，铁头击杀该 AI → 击杀者客户端崩）。
+        #   `create_initial_territory(broadcast=True)` 先发新旗的 `#17`，随后 `#2` 的 RemovePlayer 只删旧旗。
+        _mid = alloc_manor_id(_t)
+        _spot = create_initial_territory(_t, _o, (_sx, _sy), manor_id=_mid)
+        if _spot is None:
+            log.info("LIMIT AI spawn oid=%d ai_id=%d 跳过（出生点附近无空地建旗）", _o, _aid)
+            continue
+        _sx, _sy = _spot
         _px = (min(MANOR_W - 1, _sx), _sy)
         MATCH.ai_spawned[_o] = _aid
         MATCH.ai_next_seq += 1

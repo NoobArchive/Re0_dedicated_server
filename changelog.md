@@ -54,6 +54,21 @@
 
 ---
 
+## 2026-10-10 — AI 顶替掉线真人必须**新建旗**（修 t27 `fault 0xc`：铁头击杀 AI → 击杀者客户端崩）+ `fault 0x124` 根因定位
+
+- **t27 根因（`fault 0xc`）**：掉线真人（oid1）会话被 30s 回收后，`_limit_ai_ramp()` **沿用其旧 manor id**
+  给 AI（无 `#17`）；但**对方客户端**处理 `#2`(AI，同 objectID 已存在) 时会先 `CManor::RemovePlayer(旧真人)`
+  → 该旗（限时赛 1 人）被删空 → 尾调 `vtable[6]` **删除该旗对象** → 随后 AI 绑到**已释放**的旗 → 之后击杀该 AI 时
+  `CManor::RemoveLinesByPlayer` 读 `[manor+0x2C]==0` → `sub_43BF2C(0)` 读 `[0+0xC]` → **fault 0xc**。
+  （IDA 复核：`CManor::CManor`/`~CManor` 都会把 `+0x2C` 置回 `this+0x24`；只有**未构造/已释放**的对象才为 0。）
+- **修**：`_limit_ai_ramp()` AI **一律 `alloc_manor_id()` 新建旗**——先 `create_initial_territory(broadcast=True)`
+  发新旗 `#17`（新 id 不会被随后 `#2` 的 RemovePlayer 波及），再发 `#2`；无空地 → **跳过该 AI**（不再发悬空 `#2`）。
+- **`fault 0x124` 根因定位（本轮 IDA 恢复后）**：t23（11:22）/ t25（12:14）（均 bili）是**同一个崩溃**——两栈逐字对齐，
+  栈上 guest 地址换算后**同为文件偏移 `0x33E560`**（`CManor::AddManorUnit` 内 `LDR.W R2,[R0,#0x124]`，同址旁
+  `0x33E55C LDR.W R3,[R1,#0x124]`）。对应伪代码 **peer-kill 分支**：取"对方单元所属旗的 owner 玩家"（vtable[1] 调用）
+  后**无 null 检查**就读 `[v+0x124]` → owner 为 NULL 时即 `[null+0x124]` → **fault 0x124**（现场 `eax=ecx=0, edx=0x124`）。
+  触发于收到一批 `#17`（重连领地补发）；`2812f10`（重连不向他人补发）应能规避，**待复测**。
+
 ## 2026-10-10 — 重连不再给其他客户端发重建 `#2`（规避对方客户端销毁/重建崩溃）
 
 - 现场（日志 + tombstone t25/t26）：`/ForceCloseField` 重连 → 服务端补发正常，但**对方客户端在那一瞬崩**
