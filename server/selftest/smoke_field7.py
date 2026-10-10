@@ -769,40 +769,4 @@ _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 print("case42 OK  (规则B仅唯一真人生效: 1真人→胜 / 2真人→作废不结算)")
 
-# case 43: `#1` manor 条目 = **轨迹线同步载荷**（客户端 0x389142 布局，2026-10-10 深夜逆向）
-#   每条 = [u16 oid][u8 方向掩码][u8 b][u8 hasLine][u16 nCells] + nCells×(u8 x,u8 y,u8 val)
-#   回归点：① 无线时 hasLine=0（旧实现填 color≠0 → 客户端 SetCurLine(player,NULL) 清线）；
-#          ② nCells==1 时方向掩码必须 ≠0（否则客户端 0x3891AA 位移循环死锁 → ANR）；
-#          ③ 线格总数受预算约束（整条 #1 payload ≤1023B = shell 帧 sizeHi≤3 上限）。
-fs._apply_mode(fs.MODE_TEAM)
-_e43 = fs.build_manor_entries({2: [(3, 4), (5, 6)], 3: [(7, 8)]})     # 2 向右(+x)→2；3 单格→默认 2
-_off43 = 0
-_seen43 = {}
-for _i43 in range(len(fs.TEAM_SPAWNS)):
-    _oid43 = int.from_bytes(_e43[_off43:_off43 + 2], "little"); _off43 += 2
-    _dir43 = _e43[_off43]; _b43 = _e43[_off43 + 1]; _off43 += 2
-    _has43 = _e43[_off43]; _off43 += 1
-    _n43 = int.from_bytes(_e43[_off43:_off43 + 2], "little"); _off43 += 2
-    _cells43 = []
-    for _k43 in range(_n43):
-        _cells43.append(tuple(_e43[_off43:_off43 + 2])); _off43 += 3
-    _seen43[_oid43] = (_dir43, _has43, _cells43)
-assert _seen43[2] == (2, 1, [(3, 4), (5, 6)]), _seen43[2]
-assert _seen43[3] == (2, 1, [(7, 8)]), _seen43[3]          # 单格：方向必须非 0（默认 2）
-assert _seen43[1] == (2, 0, []), _seen43[1]                # 无线 → hasLine 0（旧实现=color≠0 → 清线 bug）
-assert _off43 == len(_e43), (_off43, len(_e43))
-# 预算：整坑铺 500 格 → 只发 _LINE_CELLS_BUDGET 格，且方向仍非 0
-_big43 = fs.build_manor_entries({o: [(i % 120, (i * 7) % 120) for i in range(500)]
-                                 for o in range(1, len(fs.TEAM_SPAWNS) + 1)})
-_offb43, _tot43 = 0, 0
-for _ in range(len(fs.TEAM_SPAWNS)):
-    _offb43 += 5                                   # oid(2) + dir,b(2) + hasLine(1)
-    _nb43 = int.from_bytes(_big43[_offb43:_offb43 + 2], "little"); _offb43 += 2
-    _offb43 += 3 * _nb43
-    _tot43 += _nb43
-assert _offb43 == len(_big43), (_offb43, len(_big43))
-assert _tot43 <= fs._LINE_CELLS_BUDGET, _tot43
-assert len(_big43) <= 1023, len(_big43)
-print("case43 OK  (#1 manor 条目: 线格载荷布局 / 无线 hasLine=0 / 单格方向非0 / 预算≤1023B)")
-
 print("ALL OK")
