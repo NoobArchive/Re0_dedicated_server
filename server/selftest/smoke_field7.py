@@ -769,4 +769,27 @@ _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 print("case42 OK  (规则B仅唯一真人生效: 1真人→胜 / 2真人→作废不结算)")
 
+# case 43: `#1` manor 条目 = **轨迹线同步载荷**（客户端 0x389142 布局，2026-10-10 深夜逆向）
+#   每条 = [u16 oid][u8 a][u8 b][u8 hasLine][u16 nCells] + nCells×(u8 x,u8 y,u8 val)
+#   ⚠️ 旧实现把 TEAM_COLORS[idx] 填在 hasLine 位且无格 → 客户端 SetCurLine(player, NULL)（把线清掉）= 根因。
+fs._apply_mode(fs.MODE_TEAM)
+_e43 = fs.build_manor_entries({2: [(3, 4), (5, 6)], 3: [(7, 8)]})
+_off43 = 0
+_seen43 = {}
+for _i43 in range(len(fs.TEAM_SPAWNS)):
+    _oid43 = int.from_bytes(_e43[_off43:_off43 + 2], "little"); _off43 += 2
+    _a43, _b43 = _e43[_off43], _e43[_off43 + 1]; _off43 += 2
+    _has43 = _e43[_off43]; _off43 += 1
+    _n43 = int.from_bytes(_e43[_off43:_off43 + 2], "little"); _off43 += 2
+    _cells43 = []
+    for _k43 in range(_n43):
+        _cells43.append(tuple(_e43[_off43:_off43 + 2])); _off43 += 3
+    _seen43[_oid43] = (_has43, _cells43)
+assert _seen43[2] == (1, [(3, 4), (5, 6)]), _seen43[2]
+assert _seen43[3] == (1, [(7, 8)]), _seen43[3]
+assert _seen43[1] == (0, []), _seen43[1]          # 无线 → hasLine 必须 0（旧实现=color≠0 → 清线 bug）
+assert _off43 == len(_e43), (_off43, len(_e43))
+assert fs.build_manor_entries() and _seen43[1][0] == 0
+print("case43 OK  (#1 manor 条目: 线格载荷布局 + 无线时 hasLine=0)")
+
 print("ALL OK")
