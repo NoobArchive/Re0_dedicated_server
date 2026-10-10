@@ -363,6 +363,8 @@ class Match:
         self.ai_spawned: dict[int, int] = {}         # ★限时赛：已生成的 AI {坑位oid: aiconfig id}
         self.ai_seq: dict[int, int] = {}             # ★限时赛：AI 名字序号 {坑位oid: 本局第几个生成}
         self.ai_next_seq = 0
+        self.manor_live: dict[int, int] = {}         # ★manor 索引 → 当前**客户端 manorID**（manorID-per-life；2026-10-10）
+        self.manor_ids_used: set[int] = set()        # ★本局已用过的 manorID（不复用被删旗的 id）
         self.started = False
         self.join_ms = 0
 
@@ -383,6 +385,8 @@ def territory_reset():
     MATCH.ai_spawned.clear()
     MATCH.ai_seq.clear()
     MATCH.ai_next_seq = 0
+    MATCH.manor_live.clear()
+    MATCH.manor_ids_used.clear()
     MATCH.territory = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     TERRITORY = MATCH.territory
     MATCH.territory_owner = bytearray([0xFF]) * (MANOR_W * MANOR_H)
@@ -599,28 +603,33 @@ def _find_free_square(center, half: int, max_r: int = 24):
     return None
 
 
-def broadcast_initial_manor(manor_index: int, spot, half: "int | None" = None, skip=None):
+def broadcast_initial_manor(manor_index: int, spot, half: "int | None" = None, skip=None,
+                            manor_id: "int | None" = None):
     """把"某 manor 在 spot 的 (2*half+1)² 初始领地"用**一条 `#17`** 广播给在场会话（`skip` 除外）。"""
     if half is None:
         half = TEAM_HALF
     side = 2 * half + 1
-    _msg = build_notify_manor_create(manor_index + 1, spot, TEAM_COLORS[manor_index], side, 0)
+    _mid = int(manor_id) if manor_id is not None else (manor_index + 1)
+    _msg = build_notify_manor_create(_mid, spot, TEAM_COLORS[manor_index], side, 0)
     for _s in list(SESSIONS.values()):
         if _s is not skip and _s.joined and not _s.finished:
             _s.send_field(_msg)
 
 
 def create_initial_territory(manor_index: int, oid: int, center, half: "int | None" = None,
-                             extra_recipient=None, broadcast: bool = True):
+                             extra_recipient=None, broadcast: bool = True,
+                             manor_id: "int | None" = None):
     """★重生/补旗（2026-10-10 用户规格）：清该 manor 旧格 → 在 center 附近找空地 → 新建初始领地。
 
     - 写入 TERRITORY/OWNER；`broadcast=True` 时向所有在场会话广播一条 `#17`（`size_blocks=2*half+1`）；
       `broadcast=False` → 调用方自己挑时机（迟到者要放在本机 `#2` **之后**再广播，见 join 流程）；
+    - `manor_id`：客户端 manorID（**manorID-per-life**，见 `alloc_manor_id()`；缺省 = `索引+1` 基 id）；
     - `extra_recipient`：还没置 `joined` 的迟到者本人（join 流程里 `#1` 已发、`joined` 未置）；
     - **没有可用空地 → 返回 None**（调用方按"出局"处理：限时赛出局条件仅有"开局/重生时生成初始领地失败"）。
     """
     if half is None:
         half = TEAM_HALF
+    _mid = int(manor_id) if manor_id is not None else (manor_index + 1)
     clear_manor_cells(manor_index)
     spot = _find_free_square(center, half)
     if spot is None:
@@ -637,12 +646,12 @@ def create_initial_territory(manor_index: int, oid: int, center, half: "int | No
     # 一条 `#17`：`CManor::Init` 以 (x,y) 为中心填 size/16 格见方（side=5 → 5×5）；
     # valuation 填 0（+13，见 responses.build_notify_manor_create 的 IDA 复核注释）。
     if broadcast:
-        _msg = build_notify_manor_create(manor_index + 1, spot, TEAM_COLORS[manor_index], side, 0)
+        _msg = build_notify_manor_create(_mid, spot, TEAM_COLORS[manor_index], side, 0)
         for _s in list(SESSIONS.values()):
             if not _s.finished and (_s.joined or _s is extra_recipient):
                 _s.send_field(_msg)
-    log.info("create_initial_territory manor=%d oid=%d at (%d,%d) side=%d broadcast=%s",
-             manor_index, oid, spot[0], spot[1], side, broadcast)
+    log.info("create_initial_territory manor=%d(id=%d) oid=%d at (%d,%d) side=%d broadcast=%s",
+             manor_index, _mid, oid, spot[0], spot[1], side, broadcast)
     return spot
 
 
@@ -662,25 +671,79 @@ def split_team_manor_owners(team: int):
             TERRITORY_OWNER[i2] = m_a if ((x2 + y2) & 1) == 0 else m_b
 
 
-def broadcast_manor_cells(manor_index: int, skip=None) -> int:
+def broadcast_manor_cells(manor_index: int, skip=None, manor_id: "int | None" = None,
+                          only=None) -> int:
     """把某 manor **当前全部领地格**用 `#17` 补发给在场会话（返回格数）。
 
     用于**重连/重进**：客户端处理 `#2`（同 objectID 存在）时会先把旧玩家从 manor 移除
     （`CManor::RemovePlayer`）→ 对方客户端上该玩家的**领地（和线）消失**；本函数把领地在 `#2` 之后补回去。
+    `only`：只发给该会话（含未置 `joined` 的本人，用于"迁移旗给本机补发"）。
     用 `_squares_for` 贪心分解成正方形（多格 `Init`），按会话 `send_field_many` 合批。
     """
     cells = [(i % MANOR_W, i // MANOR_W) for i in range(len(TERRITORY))
              if TERRITORY[i] != 0xFF and (TERRITORY[i] >> 4) == manor_index]
     if not cells:
         return 0
-    msgs = [build_notify_manor_create(manor_index + 1, (cx, cy), TEAM_COLORS[manor_index], side, 0)
+    _mid = int(manor_id) if manor_id is not None else (manor_index + 1)
+    msgs = [build_notify_manor_create(_mid, (cx, cy), TEAM_COLORS[manor_index], side, 0)
             for (cx, cy, side) in FieldSession._squares_for(cells)]
     for _s in list(SESSIONS.values()):
+        if only is not None:
+            if _s is only:
+                _s.send_field_many(msgs)
+            continue
         if _s is skip or not _s.joined or _s.finished:
             continue
         _s.send_field_many(msgs)
-    log.info("broadcast_manor_cells manor=%d cells=%d msgs=%d", manor_index, len(cells), len(msgs))
+    log.info("broadcast_manor_cells manor=%d(id=%d) cells=%d msgs=%d only=%s",
+             manor_index, _mid, len(cells), len(msgs), None if only is None else only.object_id)
     return len(cells)
+
+
+def manor_id_of(manor_index: int) -> int:
+    """manor 索引 → 当前**客户端 manorID**（未建旗时 = `索引+1` 基 id）。"""
+    return MATCH.manor_live.get(manor_index, manor_index + 1)
+
+
+def alloc_manor_id(manor_index: int) -> int:
+    """★manorID-per-life（2026-10-10 用户决策）：每次"新建旗"分配一个**本局未用过**的 manorID。
+
+    首次用基 id（索引+1，与 `#1` entries 的映射一致）；此后（重生/顶替/再建）从 **11** 起递增，
+    让客户端永远新建干净的 manor 对象——旧对象已被 `CManor::RemovePlayer` 尾调 `vtable[6]` 删除，
+    复用其 id 会命中已释放内存 → `RemoveLinesByPlayer` 崩溃（见 changelog"崩溃根因定位"）。
+    """
+    base = manor_index + 1
+    if base not in MATCH.manor_ids_used:
+        mid = base
+    else:
+        mid = 11
+        while mid in MATCH.manor_ids_used and mid < 256:
+            mid += 1
+        if mid >= 256:                      # 极端兜底（一局 4 分钟远到不了）
+            mid = base
+    MATCH.manor_ids_used.add(mid)
+    MATCH.manor_live[manor_index] = mid
+    return mid
+
+
+def build_join_grid():
+    """构造 `#1` 的领地快照：把**已迁移**（客户端 manorID ≠ 索引+1）的旗格剔除 → (grid, migrated)。
+
+    `migrated = {manor 索引: 当前 manorID}`：调用方在 `#1`/`#2` 之后用 `#17` 给**本机**补发这些旗
+    （网格的 4bit index 只能映射到 entries 的基 id；迁移过的旗若走网格会显示成 base-id 幽灵旗）。
+    """
+    grid = bytearray(TERRITORY)
+    migrated: dict[int, int] = {}
+    for i in range(len(grid)):
+        v = grid[i]
+        if v == 0xFF:
+            continue
+        m = v >> 4
+        live = MATCH.manor_live.get(m, m + 1)
+        if live != m + 1:
+            grid[i] = 0xFF
+            migrated[m] = live
+    return bytes(grid), migrated
 
 
 CONCRETE_KILL_RANGE = 3    # ★铁头（Magic7）：判定"撞上"的格距（Chebyshev；原版 magic7 p1=2，
@@ -817,9 +880,13 @@ def _limit_ai_ramp():
         _o = _free[0]
         _t = SLOT_TEAM[_o]
         _sx, _sy = TEAM_SPAWNS[_t]
-        if territory_score(_t) == 0:
-            # ★该坑位领地可能已被上一任（阵亡的 AI/真人）清掉 → 新 AI 也补初始领地（否则无家可画）
-            _spot = create_initial_territory(_t, _o, (_sx, _sy))
+        # ★manorID-per-life：优先沿用"**未死**的旗"（如中途掉线者留下的、对象仍有效）；
+        #   若该旗已被删除（`manor_live` 无该项，或坑位无领地）→ 分配新 id 并新建 5×5。
+        if _t in MATCH.manor_live and territory_score(_t) > 0:
+            _mid = MATCH.manor_live[_t]
+        else:
+            _mid = alloc_manor_id(_t)
+            _spot = create_initial_territory(_t, _o, (_sx, _sy), manor_id=_mid)
             if _spot is not None:
                 _sx, _sy = _spot
         _px = (min(MANOR_W - 1, _sx), _sy)
@@ -828,7 +895,7 @@ def _limit_ai_ramp():
         MATCH.ai_seq[_o] = MATCH.ai_next_seq          # ★名字里的"第几位"（本局生成顺序）
         AI_POS[_o] = _px
         _msg = build_notify_player_create(object_id=_o, pos=_px, name=ai_display_name(_o),
-                                          account_id=0, team_id=_t + 1, equip_id=2 + _t)
+                                          account_id=0, team_id=_mid, equip_id=2 + _t)
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished:
                 _s.send_field(_msg)
@@ -1375,6 +1442,9 @@ class FieldSession:
             _mi = _manor_of_oid(victim_oid)
             if _mi is not None:
                 clear_manor_cells(_mi)
+                # ★manorID-per-life：该旗对象已被客户端 `CManor::RemovePlayer`→`vtable[6]` 删除 →
+                #   标记"当前旗已不存在"（`manor_live` 无该项）；下次建旗会用**新 id**，绝不复用被删 id。
+                MATCH.manor_live.pop(_mi, None)
         MATCH.pending_broadcasts.append(
             (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0), skip))
 
@@ -1475,7 +1545,10 @@ class FieldSession:
         self.dead = False
         if MATCH.mode == MODE_LIMIT:
             _t = self.manor_index
-            _spot = create_initial_territory(_t, self.object_id, TEAM_SPAWNS[_t])
+            # ★manorID-per-life：重生的新旗用**本局未用过**的 id（旧旗对象已被客户端删除）
+            self.manor_id = alloc_manor_id(_t)
+            _spot = create_initial_territory(_t, self.object_id, TEAM_SPAWNS[_t],
+                                             manor_id=self.manor_id)
             if _spot is None:
                 self.dead = True
                 self.respawn_at = now_ms() + 3_600_000
@@ -1489,6 +1562,7 @@ class FieldSession:
                 return
             self.last_px = _spot
         else:
+            self.manor_id = manor_id_of(self.manor_index)   # 团队战：旗由队伍持久持有，不换 id
             self.last_px = self._safe_spawn(self.manor_index)
         # ★重生重写队伍归属（2026-10-09）：原来直接下发存档 ctx（team 恒为 1）→ 重生后又变回 A 队
         #   （颜色/排行榜/可被 A 击杀）。与 join 同口径用 `ctx_with_team`。
@@ -1501,7 +1575,7 @@ class FieldSession:
         lvl = ctx[174] if len(ctx) > 174 else 1
         _me = build_notify_player_create(object_id=self.object_id, pos=self.last_px,
                                          name=ctx_name(ctx), account_id=self.account,
-                                         team_id=self.manor_index + 1, equip_id=equip,
+                                         team_id=self.manor_id, equip_id=equip,
                                          player_data=ctx)
         self.send_field(_me)
         self.broadcast(_me, exclude_self=True)      # 让别人也重建我
@@ -2017,21 +2091,28 @@ class FieldSession:
             _new_spot = None
             _restore_manor = None
             if _reuse is not None or _prior is not None:
-                # ★重连/重进（同一坑位回来）：服务端领地仍在，但**对方客户端**处理这个 `#2`（同 objectID 已存在）
-                #   时会先把旧玩家从 manor 移除（`CManor::RemovePlayer`）→ 对方那侧"领地（和线）丢失"。
-                #   标记稍后（`#2` 广播之后）补发该 manor 的**全量**领地格。
+                # ★重连/重进（同一坑位回来）：服务端领地仍在 → 沿用**当前** manorID（不新建 id）；
+                #   对方客户端处理这个 `#2`（同 objectID 已存在）时会先把旧玩家从 manor 移除
+                #   （`CManor::RemovePlayer`）→ 对方那侧"领地（和线）丢失" → `#2` 之后再补发全量领地格。
+                self.manor_id = manor_id_of(team)
                 _restore_manor = team
-            if (territory_score(team) == 0) or _takeover:
-                # ★入局才建领地（不再预建）：在标准出生点生成 (2*half+1)² 初始领地（团队 13×13 / 限时 5×5）。
-                #   `broadcast=False`：广播放到本机 `#2` **之后**——对方客户端处理"新玩家 `#2`"时若需先移除
-                #   旧 AI（`CManor::RemovePlayer`，可能把刚加的格子清掉），`#17` 必须排在它后面。
-                _s = create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False)
+            if (territory_score(team) == 0) or _takeover or (team not in MATCH.manor_live):
+                # ★入局才建领地（不再预建）+ **manorID-per-life**（2026-10-10 用户决策）：
+                #   每次新建旗都分配**本局未用过**的 id（首次=基 id，其后 11+）——旧的空旗对象已被客户端
+                #   `CManor::RemovePlayer` 删除，复用其 id 会命中已释放内存 → 崩溃（见 changelog"崩溃根因定位"）。
+                #   `broadcast=False`：广播放到本机 `#2` **之后**（对方客户端处理"顶替 `#2`"时会先移除旧对象）。
+                self.manor_id = alloc_manor_id(team)
+                _s = create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False,
+                                              manor_id=self.manor_id)
                 if _s is not None:
                     self.last_px = _s                     # 玩家位置与领地中心对齐（修"开局位置错误"）
                     _new_spot = _s
-            elif MATCH.mode == MODE_TEAM:
-                # ★团队战第二人入局：领地已由首个上场者建好 → 恢复"棋盘平摊"成员归属（85/84 口径）
-                split_team_manor_owners(team)
+            elif _reuse is None and _prior is None:
+                # 坑位领地已存在（团队战第二人 / 继承离开者的旗）：沿用该旗当前 id，不新建
+                self.manor_id = manor_id_of(team)
+                if MATCH.mode == MODE_TEAM:
+                    # ★团队战第二人入局：恢复"棋盘平摊"成员归属（85/84 口径）
+                    split_team_manor_owners(team)
             if MATCH.mode == MODE_TEAM:
                 # ★不再预建 → 把**占位 AI 所属队**的旗在本次入局时补齐（否则纯 AI 的 B/C 队没有领地）；
                 #   必须在 `#1` 快照之前建好，本机网格才能带上。
@@ -2040,9 +2121,10 @@ class FieldSession:
                         continue
                     _t2 = SLOT_TEAM[_o2]
                     if territory_score(_t2) == 0:
-                        create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2])
+                        create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2],
+                                                 manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
-            grid = bytes(MATCH.territory)            # ★#1 快照 = 当前实际领地（"入局才建"，不再预建）
+            grid, _migrated = build_join_grid()      # ★#1 快照（已迁移的旗剔除，稍后 #17 补发）
             manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
@@ -2056,6 +2138,9 @@ class FieldSession:
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
+            for _mig_m, _mig_id in _migrated.items():
+                # ★本项目已迁移（per-life 新 id）：网格里已剔除 → 用 `#17` 给**本机**补发
+                broadcast_manor_cells(_mig_m, manor_id=_mig_id, only=self)
             MATCH.reals[oid] = self
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
             write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
@@ -2100,7 +2185,7 @@ class FieldSession:
             # ★#2 玩家列表：本机 + 已在场真人 + 其余坑位的占位 AI
             self.send_field(build_notify_player_create(object_id=oid, pos=self.last_px,
                                                        name=ctx_name(ctx), account_id=account,
-                                                       team_id=team + 1, equip_id=equip,
+                                                       team_id=self.manor_id, equip_id=equip,
                                                        player_data=ctx))
             for _o, _s in list(MATCH.reals.items()):
                 if _o == oid:
@@ -2108,10 +2193,11 @@ class FieldSession:
                 _c = _s._ctx
                 self.send_field(build_notify_player_create(
                     object_id=_o, pos=_s.last_px, name=ctx_name(_c), account_id=_s.account,
-                    team_id=_s.manor_index + 1,
+                    team_id=manor_id_of(_s.manor_index),
                     equip_id=int.from_bytes(_c[14:16], "little") if len(_c) >= 16 else 1,
                     player_data=_c))
-            _ai_present = (sorted(MATCH.ai_spawned) if MATCH.mode == MODE_LIMIT
+            _ai_present = (sorted(o for o in MATCH.ai_spawned if o not in MATCH.ai_dead_until)
+                           if MATCH.mode == MODE_LIMIT
                            else [o for o in sorted(SLOT_TEAM) if o not in MATCH.reals])
             # ★占位 AI：团队战=补齐**所有**空坑（避免名单空洞→客户端卡死）；
             #   限时赛=只补**已按时间线生成**的（AI 渐增，见 `_limit_ai_ramp`）。
@@ -2125,20 +2211,20 @@ class FieldSession:
                 self.send_field(build_notify_player_create(
                     object_id=_o, pos=_px,
                     name=ai_display_name(_o),
-                    account_id=0, team_id=_t + 1, equip_id=2 + _t))
+                    account_id=0, team_id=manor_id_of(_t), equip_id=2 + _t))
             # ★把自己广播给已在场的人
             self.broadcast(build_notify_player_create(
                 object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
-                team_id=team + 1, equip_id=equip, player_data=ctx), exclude_self=True)
+                team_id=self.manor_id, equip_id=equip, player_data=ctx), exclude_self=True)
             if _new_spot is not None:
                 # ★入局建旗广播：必须排在 `#2` **之后**（对方客户端处理"顶替 `#2`"时会先 `RemovePlayer`，
-                #   先发的 `#17` 会被它清掉）；本机已由 `#1` 快照带上 → skip=self。
-                broadcast_initial_manor(team, _new_spot, skip=self)
-                log.info("conv=%08x 入局建旗广播 manor=%d oid=%d at (%d,%d)", self.conv, team, oid,
-                         _new_spot[0], _new_spot[1])
+                #   先发的 `#17` 会被它清掉）；本机已由 `#1`/迁移补发带上 → skip=self。
+                broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)
+                log.info("conv=%08x 入局建旗广播 manor=%d(id=%d) oid=%d at (%d,%d)", self.conv, team,
+                         self.manor_id, oid, _new_spot[0], _new_spot[1])
             elif _restore_manor is not None:
                 # ★重连/重进：`#2` 之后把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
-                broadcast_manor_cells(_restore_manor, skip=self)
+                broadcast_manor_cells(_restore_manor, skip=self, manor_id=self.manor_id)
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
             # ★+8 = 主动技能等级（写 fightcalc+36，CPlayer::UseSkill 默认技能等级就取它；
             #   不填 → GetSkill(id,0) 找不到 → 技能放不出）；+9 = skillID。
@@ -2192,7 +2278,7 @@ class FieldSession:
                 #   → 凭空生成客户端还没走到的轨迹格 → 对方走位扫过就"远端撞线"，而人根本不在附近。
                 fx, fy = getattr(self, "_prev_cell", None) or (cx, cy)
                 steps = 0
-                while (fx, fy) != (cx, cy) and steps < 64:
+                while (fx, fy) != (cx, cy) and steps < 512:
                     if cx > fx:
                         nx, ny = fx + 1, fy
                     elif cx < fx:
@@ -2552,9 +2638,13 @@ def main():
                             if _team in MATCH.teams_out:
                                 log.info("AI respawn skipped: oid=%d team=%d out", _oid, _team)
                                 break
+                            _mid = manor_id_of(_team)
                             if MATCH.mode == MODE_LIMIT:
-                                # ★限时赛：重生 = 新建 5×5 初始领地（与真人同口径）；没空地 → 15s 后重试
-                                _spot = create_initial_territory(_team, _oid, TEAM_SPAWNS[_team])
+                                # ★限时赛：重生 = 新建 5×5 初始领地（与真人同口径）+ **新 manorID**；
+                                #   没空地 → 15s 后重试
+                                _mid = alloc_manor_id(_team)
+                                _spot = create_initial_territory(_team, _oid, TEAM_SPAWNS[_team],
+                                                                 manor_id=_mid)
                                 if _spot is None:
                                     MATCH.ai_dead_until[_oid] = now + 15000
                                     log.info("AI respawn postponed (no space): oid=%d", _oid)
@@ -2567,7 +2657,7 @@ def main():
                             _m = build_notify_player_create(
                                 object_id=_oid, pos=(_sx, _sy),
                                 name=ai_display_name(_oid),
-                                account_id=0, team_id=_team + 1, equip_id=2 + _team)
+                                account_id=0, team_id=_mid, equip_id=2 + _team)
                             for _s in list(SESSIONS.values()):
                                 if _s.joined and not _s.finished:
                                     _s.send_field(_m)

@@ -652,10 +652,10 @@ print("case37 OK  (对撞窗口: 静止豁免 / 双动对撞双亡)")
 
 # case 38: 限时赛迟到者修复——无 AI 坑位优先 + `#17` 重建广播必须排在"#2 广播"之后（源码顺序断言）
 assert "o not in MATCH.ai_spawned" in _src, "迟到者应优先无 AI 的坑位"
-_i2 = _src.find("broadcast_initial_manor(team, _new_spot, skip=self)")
+_i2 = _src.find("broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)")
 _i3 = _src.find("# ★把自己广播给已在场的人")
 assert 0 < _i3 < _i2, ("迟到者的 #17 广播必须排在 #2 之后", _i3, _i2)
-assert _src.find("create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False)") > 0
+assert _src.find("create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False") > 0
 print("case38 OK  (迟到者: 无 AI 坑位优先 + 领地重建 #17 排在 #2 后)")
 
 # case 39: 轨迹线单元不污染领地：op=1 若在自家 trail 里 → 不写 TERRITORY；advance 不因"线格"误清 trail
@@ -694,5 +694,26 @@ assert _n40 == 169, _n40
 assert _rs.sent and all(m[0] == 17 for m in _rs.sent), _rs.sent[:1]
 fs.SESSIONS.clear(); fs.MATCH.reals.clear()
 print("case40 OK  (重连补发全量领地: #17 x%d)" % len(_rs.sent))
+
+# case 41: manorID-per-life——首次=基 id、其后新 id（11+）；迁移旗在网格里剔除、由 `#17` 给本机补发
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
+fs.territory_reset()
+assert fs.MATCH.mode == fs.MODE_LIMIT and fs.manor_id_of(0) == 1
+_id1 = fs.alloc_manor_id(0)
+assert _id1 == 1, _id1
+fs.create_initial_territory(0, 1, fs.TEAM_SPAWNS[0], manor_id=_id1)
+_id2 = fs.alloc_manor_id(0)
+assert _id2 == 11, _id2
+fs.create_initial_territory(0, 1, fs.TEAM_SPAWNS[0], manor_id=_id2)
+_g41, _mig41 = fs.build_join_grid()
+assert _mig41 == {0: 11}, _mig41
+assert all(v == 0xFF for v in _g41), "迁移旗的格子应被网格剔除（改走 #17）"
+# 基 id 的旗仍走网格
+fs.create_initial_territory(1, 2, fs.TEAM_SPAWNS[1], manor_id=fs.alloc_manor_id(1))
+_g41b, _mig41b = fs.build_join_grid()
+assert _mig41b == {0: 11} and sum(1 for v in _g41b if v != 0xFF) == 25, (list(_mig41b), sum(1 for v in _g41b if v != 0xFF))
+_mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_TEAM)
+print("case41 OK  (manorID-per-life: 基id→新id / 迁移旗剔除+补发)")
 
 print("ALL OK")

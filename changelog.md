@@ -54,6 +54,21 @@
 
 ---
 
+## 2026-10-10 — **manorID-per-life**（根修崩溃：不复用被删除的旗 id）+ 逐格补轨迹上限 64→512
+
+- 用户决策选 A（见同日"崩溃根因定位"）。实现：
+  - `MATCH.manor_live`（索引→当前客户端 manorID）/`MATCH.manor_ids_used`（本局已用 id）；`alloc_manor_id(index)`：
+    **首次=基 id（索引+1，与 `#1` entries 对齐）**，其后一律从 **11** 起分配**本局未用过**的 id；
+  - **死亡**（限时赛）时 `manor_live.pop(index)`（该旗对象已被客户端 `vtable[6]` 删除）→ 下一次"建旗"必用新 id；
+  - 重生 / AI 重生 / AI 上场（旗已被删时）→ `alloc_manor_id()` + `create_initial_territory(manor_id=...)`；
+    **`#2` 的 `team_id` 全线改用当前 manorID**（`manor_id_of()`；`ctx_with_team` 的 SPC_TEAM_ID 仍为索引+1）；
+  - **`#1` 网格**：`build_join_grid()` 把"已迁移（manorID≠索引+1）"的旗格**剔除**，改由 `#17` 给**本机**补发
+    （`broadcast_manor_cells(..., only=self)`）——网格的 4bit index 只能映射 entries 基 id，迁移旗走网格会成 base-id 幽灵旗；
+  - AI 补位：坑位旗**未死**（如中途掉线者留下的、对象仍有效）→ 沿用其 id；否则新 id + 新建 5×5；
+  - 入局 `#2` 回放**跳过处于死亡 CD 的 AI**（不给新客户端下发"无主旗"的玩家）。
+- 顺带：`C2F #2` 逐格补轨迹上限 `64 → 512` —— 长滑动的远端线段也能进服务端轨迹（对应用户"切轨迹线必须靠近才有效"）。
+- 自测 **41 例**（新增 case41：per-life id 分配 + 迁移旗剔除/补发）。**待实测：重生/迟到/重进/结算崩溃是否全消**。
+
 ## 2026-10-10 — 崩溃根因定位（"空旗被重建后再触碰"）+ 两个候选修复（待决策）
 
 - 结合 7 份 tombstone（t16~t22；其中 **6 份同签名**：`edi`=`CManor::RemoveLinesByPlayer`、fault **0xC**）与 IDA 复核，
