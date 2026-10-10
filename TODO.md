@@ -233,6 +233,12 @@
         ▸ 2026-10-10：客户端注入工程 `re0hook` 已建并 NDK r30 编译通过（`ELF32/EM_ARM/ET_DYN`）；**注入阻塞** =
           `libShellClient.so` 的 `.dynstr` 尾仅 1B、`.dynamic` 尾仅 4B（无法追加 `DT_NEEDED`）+ 9 个依赖全在用（不能改名顶替）
           → 下一步"改 DEX 静态初始化加载"或"ELF 手术"，详见 `docs/__next-session/NEXT-SESSION-11.md` §5。
+        ▸ 2026-10-10（夜）**注入已打通 ✓（路线比预想简单）**：`.dynamic` 实际有**空槽 [35]** 可写 `DT_NEEDED libre0hook.so`
+          （相对名、双包通用；名字串放父库洞穴尾 `0x531410` + 放宽 `DT_STRSZ`，不碰 `.got`）→ C 库构造器**运行时**装
+          `CManor::AddManorUnit` 空 owner 守卫（治 fault 0x124，计数打 logcat）。已封包 `re0_1.3.3_hook{,_bili}.apk`
+          并装机验证"库被加载 + 守卫入内存" ✓。**下一步：用这条 C 库路写线同步 handler**（`RegisterMsgCmd` 追加 id →
+          `CreateManorLine`/`AddUnit`/`SetCurLine`；服务端重连/迟到时下发线格）——即本条的最终解法落地。详见
+          `docs/__next-session/NEXT-SESSION-12.md`。
         ▸ 2026-10-10 新根因（IDA）：`CPlayer::OnSetPosition` 在 `*(player+292)==0`（未绑旗）时**跳过"线"逻辑**；
           给**他人**的 `#2` 早于 `#17` → 对方玩家 `+292=null` → **永远不画线**、旗色也错。**已改：先 `#17` 后 `#2`**（待复测）。
     - [ ] **排行榜刷新时机**：用户反馈"开局 40 多秒后才开始正常刷新"；`#14` 本来就 1s 一广播（AI 名 ≤1s 上榜），
