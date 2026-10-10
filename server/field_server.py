@@ -2218,16 +2218,24 @@ class FieldSession:
                     name=ai_display_name(_o),
                     account_id=0, team_id=manor_id_of(_t), equip_id=2 + _t))
             # ★把自己广播给已在场的人
-            self.broadcast(build_notify_player_create(
-                object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
-                team_id=self.manor_id, equip_id=equip, player_data=ctx), exclude_self=True)
+            #   ⚠️ 重连/重进（`_reuse`/`_prior` 且坑位没被 AI 顶掉）**不发**这条：对方客户端对"同 objectID 已存在"
+            #   的 `#2` 会先 `DestroyPlayer+CManor::RemovePlayer` 再重建——实测就在这一步崩（t25/t26：
+            #   fault 0x124 = 读空玩家的 manor 字段）。他们的旧角色对象本来就是活的（人没死、旗还在），
+            #   后续 `#4` 会按同一 objectID 把他移动过去，观感正确且不触发那条危险路径。
+            _skip_others = (_reuse is not None) or (_prior is not None and not _takeover)
+            if not _skip_others:
+                self.broadcast(build_notify_player_create(
+                    object_id=oid, pos=self.last_px, name=ctx_name(ctx), account_id=account,
+                    team_id=self.manor_id, equip_id=equip, player_data=ctx), exclude_self=True)
+            else:
+                log.info("conv=%08x 重连：不给其他客户端发重建 #2（避免对方客户端销毁/重建崩溃）", self.conv)
             if _new_spot is not None:
                 # ★入局建旗广播：必须排在 `#2` **之后**（对方客户端处理"顶替 `#2`"时会先 `RemovePlayer`，
                 #   先发的 `#17` 会被它清掉）；本机已由 `#1`/迁移补发带上 → skip=self。
                 broadcast_initial_manor(team, _new_spot, skip=self, manor_id=self.manor_id)
                 log.info("conv=%08x 入局建旗广播 manor=%d(id=%d) oid=%d at (%d,%d)", self.conv, team,
                          self.manor_id, oid, _new_spot[0], _new_spot[1])
-            elif _restore_manor is not None:
+            elif _restore_manor is not None and not _skip_others:
                 # ★重连/重进：`#2` 之后把该 manor 的全量领地补回给其他客户端（修"对方一侧看到我的领地丢失"）
                 broadcast_manor_cells(_restore_manor, skip=self, manor_id=self.manor_id)
             # ★让本机进入“可玩”状态：handler 会 SetDirector(本机)+StartUp（镜头跟随、方向键可用）
