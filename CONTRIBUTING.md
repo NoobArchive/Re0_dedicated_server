@@ -5,6 +5,7 @@
 ## 代码指南
 
  - HACK 代码：实现不完全正确但当前开发测试阶段中必须使用的妥协代码应明确注释标注 HACKHACK yyMMddHHmm <提交者名称> hack原因，最佳实现方式
+ - changelog：changelog/todo 和 代码更改分开提交，我突然意识到“我不可能预知提交哈希”
 
 ## 有用的资源
 
