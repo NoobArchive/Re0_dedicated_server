@@ -144,33 +144,18 @@ def ratio_by_count(combo: int) -> int:
 
 
 
-def build_manor_entries(line_cells: "dict | None" = None):
-    """`AnswerJoinRoom` 的 manor 条目段（客户端 `0x389142` 循环逐条解析，共 manor_count 条）。
+def build_manor_entries():
+    """`AnswerJoinRoom` 的 manor 条目段：每坑 7 字节 `[u32 manorID][u8 color][u8 playerCount][u8 lineCount]`。
 
-    客户端解析（2026-10-10 深夜逆向，见 docs/__next-session/NEXT-SESSION-13.md §0.5）：
-      每条 = `[u16 objectID][u8 a][u8 b][u8 hasLine][u16 nCells]` + `nCells × (u8 x, u8 y, u8 val)`
-      处理：`GetPlayerByObjectID(0x3365C4)(id)` → 第一格 `CreateManorLine(0x33DEC4)` → 其余格
-      `line->vtable[+0x14](unit, 0)` → 收尾若 `hasLine` 则 `SetCurLine(player, line)`（`0x394EDC`）。
-      `a/b` 语义未定（旧实现填的是 color/playerCount，实际客户端没读）→ 一律 0。
-      ⚠️ 旧实现把 `TEAM_COLORS[idx]`（非 0）填在 **hasLine** 位且 nCells=0 → 客户端会对每个坑位
-      `SetCurLine(player, NULL)`（**把线清掉**）——这就是"重连/迟到看不到在画的线"的根因。
-
-    `line_cells`: {objectID: [(x,y), ...]}（该玩家**当前在手**的线格，服务端取 `sess.trail`）
-      → 入局/重连时下发，客户端据此重建"正在画的线"（★轨迹线同步，2026-10-10 深夜）。
+    ⚠️ 领地格不再预建（2026-10-10 用户口径：入局才建）→ `#1` 的 grid 快照直接用 `MATCH.territory`；
+    条目仍为**全部坑位**列出（manorID=idx+1 与玩家 `team_id` 一一对应）。
     """
-    line_cells = line_cells or {}
     entries = bytearray()
     for idx, _ in enumerate(TEAM_SPAWNS):
-        oid = idx + 1
-        cells = list(line_cells.get(oid) or ())
-        entries += (oid & 0xFFFF).to_bytes(2, "little")          # objectID
-        entries += bytes([0, 0])                                 # a, b（未定 → 0）
-        entries += bytes([1 if cells else 0])                    # hasLine
-        entries += (len(cells) & 0xFFFF).to_bytes(2, "little")   # nCells
-        for (x, y) in cells:
-            # HACKHACK 261010 zhuWin: val=1 是猜的（客户端 `0x33DC04(unit,val)` 的语义未确认），
-            #   先按 1 发；若线显示异常（颜色/长度）再逆 `0x33DC04`。
-            entries += bytes([x & 0xFF, y & 0xFF, 1])
+        entries += (idx + 1).to_bytes(4, "little")   # manorID
+        entries += bytes([TEAM_COLORS[idx]])          # color
+        entries += bytes([0])                         # playerCount
+        entries += bytes([0])                         # lineCount
     return bytes(entries)
 
 
@@ -2275,13 +2260,7 @@ class FieldSession:
                                                  manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
             grid, _migrated = build_join_grid(self.manor_index)   # ★本机自己的旗也剔除（改走 #17，颜色才正确）
-            # ★轨迹线同步（2026-10-10 深夜）：把各坑位**当前在手**的线格填进 `#1` 的 manor 条目
-            #   → 迟到者/重连者能直接看到"别人正在画的线"（客户端 0x389142 本来就会解析并重建 ✓ 纯服务端可做）
-            _line_cells = {}
-            for _o4, _sr4 in MATCH.reals.items():
-                if _sr4.joined and not _sr4.finished and getattr(_sr4, "trail", None):
-                    _line_cells[_o4] = list(_sr4.trail)
-            manor_entries = build_manor_entries(_line_cells)
+            manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
             _remain = MATCH_LIMIT_MS
