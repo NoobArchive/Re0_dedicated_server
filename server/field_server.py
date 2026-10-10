@@ -2428,9 +2428,8 @@ class FieldSession:
             self.join_ms = now_ms()
             self.joined = True
             self.broadcast_score()
-            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s lines=%s",
-                     len(succeed), equip, sorted(MATCH.reals),
-                     {_o5: len(_c5) for _o5, _c5 in _line_cells.items()})
+            log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
+                     len(succeed), equip, sorted(MATCH.reals))
         elif msg_id == C2F_NATIVE_MOVE_TO:
             # ★采样原始载荷：前 5 条 + **盾激活期间每秒 1 条**（解码 last_px 被谁覆盖）
             _shield = self.magic_active.get(7)
