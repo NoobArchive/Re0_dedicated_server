@@ -1637,6 +1637,8 @@ class FieldSession:
                 self.dead = True
                 self.respawn_at = now_ms() + 3_600_000
                 MATCH.teams_out.add(_t)
+                clear_manor_cells(_t)        # ★出局 → 清其领地格（结算"除领地分外的分数"才正确；用户口径 2026-10-10）
+                MATCH.manor_live.pop(_t, None)
                 _msg = build_notify_team_out(TEAM_COLORS[_t])
                 for _s in list(SESSIONS.values()):
                     if _s.joined and not _s.finished:
@@ -2803,6 +2805,8 @@ def main():
                                     #（原来 `+15s` 重试 → 用户看到"`/suicide` 后 AI 又回来"）。
                                     if _team not in MATCH.teams_out:
                                         MATCH.teams_out.add(_team)
+                                        clear_manor_cells(_team)     # ★AI 出局同样清地（结算领地分归 0）
+                                        MATCH.manor_live.pop(_team, None)
                                         _outmsg = build_notify_team_out(TEAM_COLORS[_team])
                                         for _s in list(SESSIONS.values()):
                                             if _s.joined and not _s.finished:
