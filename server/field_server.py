@@ -505,10 +505,16 @@ def eval_teams_out():
                 if not _member_dead(_oid):
                     _surv.append(_t)
         _win = None
+        # ★2026-10-11（用户口径）：规则B 仅"**全场唯一真人**"时有效 —— 该规则原型就是官方速通例
+        #   "1 真人 + 3 人机"（两 AI 互撞死、玩家补掉最后一个 AI → 全场除玩家外都在重生 CD → 判玩家胜）。
+        #   一旦场上有 ≥2 真人，"其他人只是死亡、几秒后即复活"会被误判为完胜：屠场者收到结算、
+        #   其余被杀的真人收不到、还留在局里继续打（用户实测 2026-10-10，9f42e5c 引入）。
+        _real_n = sum(1 for _s in MATCH.reals.values() if _s.joined and not _s.finished)
         if len(_alive) == 1 and len(MATCH.teams_out) >= 2:
             _win = _alive[0]                                  # ★规则A：除一队外全部**出局**（无空地重生）
-        elif len(_surv) == 1 and len(_alive) >= 3 and (len(_alive) - len(_surv)) >= 2:
-            _win = _surv[0]                                   # ★规则B（zhuWin）：除一人外全部**死亡**（同在重生 CD）
+        elif (_real_n == 1 and len(_surv) == 1 and len(_alive) >= 3
+              and (len(_alive) - len(_surv)) >= 2):
+            _win = _surv[0]                                   # ★规则B（zhuWin）：全场唯一真人 + 除他外全部死亡（同在重生 CD）
         if _win is not None:
             _sess = MATCH.reals.get(TEAM_MEMBER_OIDS[_win][0])
             if _sess is not None and _sess.joined and not _sess.finished:

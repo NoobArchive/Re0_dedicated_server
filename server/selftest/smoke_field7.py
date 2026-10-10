@@ -729,4 +729,44 @@ _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 print("case41 OK  (manorID-per-life: 基id→新id / 迁移旗剔除+补发)")
 
+# case 42: 规则B（zhuWin）**仅"全场唯一真人"时有效**（2026-10-11 用户口径修正，回归测试）：
+#   原型 = 官方速通例"1 真人 + 3 人机：两 AI 互撞死、玩家补掉最后一个 AI → 全场除玩家外都在重生 CD → 判玩家胜"。
+#   若有 ≥2 真人，"其他人只是死亡（重生 CD、几秒后复活）"**不能**当完胜 —— 否则（旧 9f42e5c 行为）
+#   屠场者收结算、其余被杀真人收不到、还留在局里继续打（用户实测 2026-10-10）。
+clean()
+_mode_p.write_text(_j2.dumps({"mode": 1, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_LIMIT)
+# —— 42a：唯一真人 + 其余 AI **全部**死亡（同在重生 CD）→ 规则B 生效（胜）
+fs.MATCH.ai_spawned.clear()
+s_r = FakeSess(1, 0)
+fs.SESSIONS[("x", 1)] = s_r
+fs.MATCH.reals[1] = s_r
+fs.MATCH.ai_spawned[2] = 11
+fs.MATCH.ai_spawned[3] = 12
+fs.MATCH.ai_spawned[4] = 13
+fs.MATCH.ai_dead_until[2] = 10 ** 18
+fs.MATCH.ai_dead_until[3] = 10 ** 18
+fs.MATCH.ai_dead_until[4] = 10 ** 18
+fs.eval_teams_out()
+assert s_r.fin == [(2, False)], ("唯一真人时规则B应生效", s_r.fin)
+# —— 42b：两个真人（另一真人"只是在重生 CD"）+ 其余 AI 全死亡 → 规则B **作废**、谁都不结算
+clean()
+fs.MATCH.ai_spawned.clear()
+s_r2, s_d = FakeSess(1, 0), FakeSess(2, 1, dead=True)
+fs.SESSIONS[("x", 1)] = s_r2
+fs.SESSIONS[("x", 2)] = s_d
+fs.MATCH.reals[1] = s_r2
+fs.MATCH.reals[2] = s_d
+fs.MATCH.ai_spawned[3] = 11
+fs.MATCH.ai_spawned[4] = 12
+fs.MATCH.ai_dead_until[3] = 10 ** 18
+fs.MATCH.ai_dead_until[4] = 10 ** 18
+fs.eval_teams_out()
+assert s_r2.fin == [] and s_d.fin == [], ("≥2 真人时规则B必须作废", s_r2.fin, s_d.fin)
+assert fs.MATCH.teams_out == set(), fs.MATCH.teams_out
+clean()
+_mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
+fs._apply_mode(fs.MODE_TEAM)
+print("case42 OK  (规则B仅唯一真人生效: 1真人→胜 / 2真人→作废不结算)")
+
 print("ALL OK")
