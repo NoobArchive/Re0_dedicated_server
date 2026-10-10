@@ -140,8 +140,13 @@ def ratio_by_count(combo: int) -> int:
 
 
 
-def build_initial_manors(half: int = 6):
-    """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。"""
+def build_initial_manors(half: "int | None" = None):
+    """返回 (grid, manor_entries)。grid 每格 = (manorIndex<<4)|color，0xFF=空。
+
+    `half` 缺省用当前模式的 `TEAM_HALF`（团队=6→13×13 队领地；限时/FFA=0→每人 1 格）。
+    """
+    if half is None:
+        half = TEAM_HALF
     grid = bytearray([0xFF]) * (MANOR_W * MANOR_H)
     for idx, (cx, cy) in enumerate(TEAM_SPAWNS):
         color = TEAM_COLORS[idx]
@@ -229,8 +234,8 @@ LIMIT_AI_TIMELINE = (
     (45000, {11: 4, 25: 3, 35: 1}),
     (60000, {11: 4, 25: 3, 35: 2}),
 )
-# 颜色：`config/colourtable.txt` 的 nID（0..9，共 10 种）；限时赛每人一色
-LIMIT_COLORS = (1, 3, 7, 2, 4, 5, 6, 8, 9, 0)
+# 颜色：`config/colourtable.txt` 的 nID（0..9，共 10 种）；限时赛每人一色（**不先用团战 1/3/7**，避免和团战混淆）
+LIMIT_COLORS = (2, 5, 8, 4, 6, 9, 0, 1, 3, 7)
 # 出生点（格，120×120 内；彼此间隔 ≥13 保证 13×13 初始领地不重叠）
 LIMIT_SPAWNS = ((15, 15), (60, 15), (105, 15), (15, 60), (60, 60),
                 (105, 60), (15, 105), (60, 105), (105, 105), (60, 45))
@@ -253,8 +258,10 @@ def _apply_mode(mode: int):
     """按模式重绑全局表（团队=3 队×2；限时=10 人各自一方）+ 时长。"""
     global TEAM_COLORS, TEAM_SPAWNS, TEAM_MEMBER_OIDS, TEAM_NAMES
     global SLOT_TEAM, SLOT_IDX, REAL_SLOT_ORDER, REAL_SLOT_ORDER_SPLIT, AI_SLOTS, MATCH_LIMIT_MS, ENEMY_TEAMS
+    global TEAM_HALF
     MATCH.mode = mode
     if mode == MODE_LIMIT:
+        TEAM_HALF = 0                       # ★FFA：每人**1 格**初始领地（团战是 13×13 的队领地）
         TEAM_COLORS = list(LIMIT_COLORS[:LIMIT_MAX])
         TEAM_SPAWNS = [tuple(_s) for _s in LIMIT_SPAWNS[:LIMIT_MAX]]
         TEAM_MEMBER_OIDS = tuple((i,) for i in range(1, LIMIT_MAX + 1))     # 每人=一支"队"
@@ -267,6 +274,7 @@ def _apply_mode(mode: int):
         MATCH_LIMIT_MS = LIMIT_MS
         ENEMY_TEAMS = tuple(range(LIMIT_MAX))
     else:
+        TEAM_HALF = 6
         TEAM_COLORS = [1, 3, 7]
         TEAM_SPAWNS = [(60, 100), (20, 55), (100, 55)]
         TEAM_MEMBER_OIDS = ((1, 4), (2, 5), (3, 6))
@@ -1185,6 +1193,11 @@ class FieldSession:
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished and _s is not skip:
                 _s.send_field(_die)
+        # HACKHACK 2610101000 re0-dev: 限时赛/FFA 下**真人的延迟 destroy** 会触发 `CManor::RemovePlayer`，
+        #   把"一人一旗"的整面领地连轨迹一起清掉 → 重生后无家可回（用户实测）。故限时赛里对**真人**不发 destroy。
+        #   代价：观战方会看到死者残留轨迹线直到其重生再画（下一轮：找"只清轨迹"的消息 或 客户端补丁）。
+        if MATCH.mode == MODE_LIMIT and victim_oid in MATCH.reals:
+            return
         MATCH.pending_broadcasts.append(
             (now_ms() + DEATH_CLEAR_MS, build_notify_player_destroy(victim_oid, 0), skip))
 

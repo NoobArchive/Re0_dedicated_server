@@ -560,7 +560,7 @@ print("case31 OK  (限时赛/FFA: 模式表/时长/AI 时间线/不判灭队)")
 fs.MATCH.reals.clear()
 fs.territory_reset()
 assert fs.MATCH.mode == fs.MODE_LIMIT
-assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX * 13 * 13
+assert sum(1 for v in fs.TERRITORY if v != 0xFF) == fs.LIMIT_MAX, "FFA 每人 1 格初始领地"
 assert not fs.MATCH.ai_spawned
 _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)

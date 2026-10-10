@@ -54,6 +54,19 @@
 
 ---
 
+## 2026-10-10 — 限时赛/FFA 首测修复（初始领地 1 格 / 颜色重排 / 死亡不清领地）
+
+- 首测发现（用户）：初始领地仍是团战 13×13；死亡重生后**领地无法重建**；两真人颜色恰好是团战的 1/3。
+- **修**：
+  1. FFA `TEAM_HALF=0` → 每人**1 格**初始领地（`_apply_mode` / `territory_reset` / `build_initial_manors(half)`）；
+  2. `LIMIT_COLORS` 重排为 `2,5,8,4,6,9,0,1,3,7`（不先用团战 1/3/7）；
+  3. `_kill_broadcast`：**限时赛里对"真人"不发延迟 destroy**（`HACKHACK 2610101000`）——因为 `#3(id,0)` 的
+     `CManor::RemovePlayer` 会把"一人一旗"的整面领地连轨迹清掉；代价是观战方残留轨迹线（下一轮找"只清轨迹"消息
+     或客户端补丁）。AI 仍走 destroy（占位无害）。
+- 自测 32 例（case32 断言改为"10 格"）。
+- **遗留（已记 TODO）**：新进场者/在场者互相看不到对方的**新旗领地与轨迹线**（需 `#17` 补旗 + 轨迹同步）；
+  **重生后攻击第二个真人 → 双方客户端崩溃**（疑旧 Houdini 崩溃复现，待 logcat）。
+
 ## 2026-10-10 — 限时赛 / FFA（nRoomType=1）首版
 
 - **入口链路（逆向）**：`CGameStartLua:OnEnterLimitTime` → `CCheckEnterRoom{roomType=1}` → `#58`(result=0) →
