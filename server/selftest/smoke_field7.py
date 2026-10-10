@@ -640,4 +640,12 @@ assert _a.hits == 1 and _b.hits == 1, "双方各记一次击杀对方"
 fs.MATCH.reals.clear()
 print("case37 OK  (对撞窗口: 静止豁免 / 双动对撞双亡)")
 
+# case 38: 限时赛迟到者修复——无 AI 坑位优先 + `#17` 重建广播必须排在"#2 广播"之后（源码顺序断言）
+assert "o not in MATCH.ai_spawned" in _src, "迟到者应优先无 AI 的坑位"
+_i2 = _src.find("broadcast_initial_manor(team, _late_spot, skip=self)")
+_i3 = _src.find("# ★把自己广播给已在场的人")
+assert 0 < _i3 < _i2, ("迟到者的 #17 广播必须排在 #2 之后", _i3, _i2)
+assert _src.find("create_initial_territory(team, oid, TEAM_SPAWNS[team], broadcast=False)") > 0
+print("case38 OK  (迟到者: 无 AI 坑位优先 + 领地重建 #17 排在 #2 后)")
+
 print("ALL OK")

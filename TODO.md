@@ -109,15 +109,20 @@
       `#16` 出局横幅 + 立即结算（自测 case34）。AI 无空地 → 15s 后重试。
     - [x] **AI 名称**改 `AI_<第几位>_<nID>`（本局生成顺序，如 `AI_1_11`/`AI_4_25`；自测 case36）；
       将来素材就绪后换 `name.txt` 随机名。`MATCH.ai_seq/ai_next_seq` 记账（真人顶替时一起清）。
+      ▸ 2026-10-10 实测：AI 开局未即时上榜 → `#14` 每 1s 广播一次，**下一周期即上榜（≤1s）**，属正常。
+    - [x] **迟到者（顶替占位 AI）异常**（2026-10-10 实测，已修待复测）：最早进场方看不到迟进者领地 /
+      迟进者开局位置错（领地留在 AI 漂移位）/ 该"无领地"角色对撞后对方客户端崩溃。修复：① 迟到者**优先
+      无 AI 坑位**；② 顶替时在 `#1` 前按**标准出生点重建**领地且玩家位置对齐；③ 重建 `#17` 广播排在
+      `#2` **之后**（否则被对方客户端的"顶替移除"清掉）；④ AI 生成到空领地坑位时补建。见 changelog 同日条目。
     - [~] "最早进入的真人看不到新加入者的**领地/轨迹线**"：二测已正常；另加"迟到者补旗"（顶替已死 AI 时）。
       **轨迹线同步仍未做**（协议没有轨迹同步；团队战轨迹短、未暴露）。
-    - [~] **真人死亡/结算时客户端崩溃**（2026-10-10 用户实测 + tombstone 符号化）：本轮**先修**"经过静止对手"
-      的误杀（静止豁免 `COLLIDE_MOVE_WINDOW_MS`）→ 待复测。崩溃签名 = `CManor::RemoveLinesByPlayer` 遍历
-      **已被清空的 manor 行树**（fault 0xC；每份 tombstone 的 `edi` 恒为该函数 |1）；触发：FFA 一人一旗在死亡
-      处理后 manor 被清空，后续（重生 `#2` 重建 / 结算拆场 / 二次死亡处理）再触碰。若仍复现，候选：
-      ① 重生换**新 manorID**（`#17`/`#2 team_id` 换新 id，客户端会新建干净 manor）；② 客户端补丁让
-      `RemoveLinesByPlayer` 容忍空头。**复现时抓 `/data/tombstones`**（t16~t19 共 4 份已留档：
-      `_agent-sandbox-network/_crash` + 本机 Temp `re0_crash`）。
+    - [~] **真人死亡/结算时客户端崩溃**（2026-10-10 三轮实测 + 6 份 tombstone）：签名两类，都指向"manor/line
+      状态已被清空"：① `CManor::RemoveLinesByPlayer`（fault 0xC；`edi` 恒=该函数|1）——t16/t18（误杀场景）、
+      t20（迟到者的 manor 在对方客户端被"顶替移除"清空后、其死亡处理再触碰）；② `CManorLine::~CManorLine`
+      （t21，结算拆场销毁行对象）。**已修触发源**：静止豁免（t18 场景）+ 迟到者重建（t20 场景）→ 待复测。
+      若结算崩（t21 类）仍复现，候选：① 重生换**新 manorID**（`#17`/`#2 team_id` 换新 id，客户端新建干净
+      manor）；② 客户端补丁（`RemoveLinesByPlayer` 容忍空头 / 行销毁前判空）。**复现时抓 `/data/tombstones`**
+      （t16~t21 已留档：`_agent-sandbox-network/_crash` + 本机 Temp `re0_crash`）。
   - **`--team-split` 与房间类型**：`--team-split`/`RE0_TEAM_SPLIT` 目前**只影响 nRoomType=2**——
     World 侧只在**团战**路径用 `_mm_policy_order()`（限时路径不写 roster）；Field 侧 `_apply_mode(MODE_LIMIT)`
     会把占坑顺序覆盖成 `1..10`。**预留**：`nRoomType=8`（私人团战）/`10`（团战赛事）需"开局前在 World 定队与成员"
