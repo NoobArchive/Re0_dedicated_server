@@ -844,13 +844,15 @@ def collect_line_sync(max_bytes: int = LINE_SYNC_MAX_BYTES):
     """
     out = []
     used = 2                                       # [msgID][nLines]
+    _dbg = []
     for _o, _s in sorted(MATCH.reals.items()):
+        _nc = len(getattr(_s, "trail", None) or ())
+        _dbg.append((_o, _nc, bool(getattr(_s, "joined", False)), bool(getattr(_s, "finished", False))))
         if _s is None or not getattr(_s, "joined", False) or getattr(_s, "finished", False):
             continue
-        _cells = list(getattr(_s, "trail", None) or ())
-        if len(_cells) < 2:                        # 1 格无法安全建线（首格必须带 peer）
+        if _nc < 2:                                # 1 格无法安全建线（首格必须带 peer）
             continue
-        _cells = _cells[-LINE_SYNC_MAX_CELLS:]
+        _cells = list(_s.trail)[-LINE_SYNC_MAX_CELLS:]
         _n = min(len(_cells), 255)
         _need = 2 + 2 * _n
         if used + _need > max_bytes:
@@ -858,6 +860,7 @@ def collect_line_sync(max_bytes: int = LINE_SYNC_MAX_BYTES):
             continue
         used += _need
         out.append((_o, _cells[:_n]))
+    log.info("line_sync 明细 oid/trail/joined/finished: %s", _dbg)
     return out
 
 
@@ -2495,9 +2498,9 @@ class FieldSession:
             #   必须在 `#2`（建玩家）/`#11`（SetDirector）之后——re0hook handler 靠 `GetCharacterByID` 取人、
             #   读 `player+292` 取旗；两者缺一都会跳过该条线（不会崩）。
             _lines = collect_line_sync()
+            log.info("-> F2C #24 LineSync collect=%s", [(_o, len(_c)) for _o, _c in _lines] or "(空)")
             if _lines:
                 self.send_field(build_line_sync(_lines))
-                log.info("-> F2C #24 LineSync lines=%s", [(_o, len(_c)) for _o, _c in _lines])
             self.broadcast_score()
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
                      len(succeed), equip, sorted(MATCH.reals))
