@@ -10,7 +10,7 @@ This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) w
 
 ## Key Conventions
 
-请详细阅读 CONTRIBUTING.md。很抱歉 AGENTS.md 暂时没有撰写内容，稍后处理。
+阅读完本文档后请详细阅读 CONTRIBUTING.md。很抱歉 AGENTS.md 暂时是 stub，稍后处理。
 
 ### Test before run
 
