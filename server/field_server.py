@@ -2529,6 +2529,18 @@ class FieldSession:
             self.skill_id = skill_id
             self.send_field(build_notify_property_change(6, 0))
             self.send_field(build_notify_property_change(7, 1))
+            # ★★ 重连/入局：把"面积/连击/击杀"这几项**本局累积值**补发给本人（2026-10-11 用户实测：
+            #   重连后这些都不再同步回来、结算也没有 ⇒ 因为此前**只在事件发生时增量发**，重连不回补）。
+            #   属性号（§8.5 表）：13=MaxAreaScore / 16=KillScore / 17=AreaScore / 18=ComboScore / 5=MaxComboCount
+            _my_area = member_area(oid)
+            self.send_field(build_notify_property_change(17, _my_area))                 # 当前面积分（HUD 左上角）
+            self.send_field(build_notify_property_change(13, getattr(self, "area_max", _my_area)))
+            self.send_field(build_notify_property_change(16, int(getattr(self, "kill_score", 0))))
+            self.send_field(build_notify_property_change(18, int(getattr(self, "combo_score", 0))))
+            self.send_field(build_notify_property_change(5, int(getattr(self, "combo_max", 0))))
+            log.info("join: 分数回补 oid=%d area=%d kill=%d combo=%d maxCombo=%d",
+                     oid, _my_area, int(getattr(self, "kill_score", 0)),
+                     int(getattr(self, "combo_score", 0)), int(getattr(self, "combo_max", 0)))
             # ★#20 放最后：清掉升级路径可能重置的技能 CD，并启用技能键（默认 disabled）
             self.send_field(build_notify_cooldown_done(skill_id))
             # 经验地块（#25）：服务端指定 unit id，拾取由服务端判 #26（全 Match 共享）
