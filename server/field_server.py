@@ -2297,12 +2297,8 @@ class FieldSession:
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
             for _mig_m, _mig_id in _migrated.items():
-                # ★本项目已迁移（per-life 新 id）：网格里已剔除 → 用 `#17` 补发。
-                #   ⚠️2026-10-11：原来 `only=self`（只给入局者）→ 入局者若自己那份旗**没迁移**
-                #   （id==索引+1）就既不在网格、也没有 `#17` → 客户端留一个"旧对象/空旗"= **幽灵旗**
-                #   （有格子但玩家没绑：死亡不消失、划不出线）。改为**发给所有人**（`#17` 按 id 幂等），
-                #   让两端都收敛到同一批活旗 id。
-                broadcast_manor_cells(_mig_m, manor_id=_mig_id)
+                # ★本项目已迁移（per-life 新 id）：网格里已剔除 → 用 `#17` 给**本机**补发
+                broadcast_manor_cells(_mig_m, manor_id=_mig_id, only=self)
             MATCH.reals[oid] = self
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
             write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
