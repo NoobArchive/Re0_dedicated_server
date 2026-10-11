@@ -18,10 +18,26 @@
   **第一位无法再从自己领地形成新轨迹/新领地**（第二位视角看第一位仍正常）；
   第一位自杀 → **第一位自己视角里领地不消失**（第二位视角随死亡消失），重生后颜色在双方都正确，
   但第一位视角里第二位又变红。
-  ▸ **结论（用户观察 + 逆向一致）**：这是**幽灵旗**（同一玩家两个旗对象）：
-     - `#1` 网格把格子按高 nibble=**manor 索引** 映射成"基 id（索引+1）"的旗 → 颜色可能对，但它**不是**承载线/死亡的"真旗"；
-     - 真旗是 `#17` 用 **per-life 新 id** 建的；`#2` 把玩家 `+292` 绑到真旗 → 线只挂真旗；
-     - 于是"颜色正确但错误生成的领地"**死亡不消失、也划不出线**（正是用户观察）。
+  ▸ **★IDA 铁证（2026-10-11）：客户端 `#1` 条目真实语义**（`0x388C4C` handler 的 `LABEL_56` 循环）：
+    ```
+    while (v64 < payload[+14]) {            // 条目数 = manorCount
+        Read(4) -> manorID(u32);            // 建旗 id
+        Read(1) -> color(u8);               // ★颜色**只**来自这里
+        manor = Scene->vtable[252](scene, manorID, 0,0,0, color);   // 建旗
+        // ★随后按"条目序号 v64"从 RLE 网格里挑格子逐格 AddUnit（网格高 nibble = 索引）
+        Read(1) -> nPlayers;                // 每旗的玩家记录数
+        for (i<nPlayers) { Read 1; Read 4; Read 4; ... + 217B SPlayerContex ctx }   // ←服务端从未发过这段
+    }
+    ```
+    ⇒ **陷阱**：客户端用**条目里的 manorID 建旗**，但**格子是按条目序号（网格高 nibble）归属**的。
+    服务端 `build_manor_entries` 写的是 `idx+1`（**基 id**），而 per-life 换旗后活旗 id 已是 11+（`MATCH.manor_live`）
+    → **两者分叉** → 客户端建出"有格子但玩家没绑"的**幽灵旗**（颜色可能对，但**死亡不消失、划不出线** ✓ 与用户观察一致）。
+  ▸ **修法候选（按优先级）**：
+    ① `build_manor_entries` 的 `manorID` 改为 **`manor_id_of(idx)`（= 活旗 id）**，且 `build_join_grid` 对"id≠索引+1"的旗
+       保持剔除、改由 `#17` 补发（现状）→ 需确认客户端在"网格里没有该序号的格子"时仍会按 id 建一个空旗（无害）；
+    ② 或者反过来：**换旗时不再新建 id**（放弃 manorID-per-life），让网格 nibble 与 id 永远一致（改动大，需评估当初为何要 per-life）；
+    ③ 入局后对本机做一次**全量 `#17` resync**（跳过网格），让两端最终都按 id 建旗。
+  ▸ `CManor::RemovePlayer(0x33E90E)` 有 **5 处**代码引用（本次没取到函数名，下次用 `db.xrefs.to_ea` + 反编译上下文确认）。
   ▸ 相关既有不一致：`create_initial_territory`/`broadcast_manor_cells` 用 `TEAM_COLORS[manor_index]`（坑位号），
     实时画地 `send_manor_fill` 用 `self.color`(=`TEAM_COLORS[team]`)（团队战才不同）。
   ▸ 下一步（IDA）：查客户端**网格 → 旗**的建立路径（`#1` handler 内建旗处）与 `CManor::RemovePlayer` 调用点，
