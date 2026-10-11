@@ -785,4 +785,19 @@ for _i44 in range(len(fs.TEAM_SPAWNS)):
     assert int.from_bytes(_b44[5:7], "little") == 0, _b44.hex()
 print("case44 OK  (#1 manor 条目: hasLine=0(不清线) / 每条恒 7B / 无格子时方向字节可 0)")
 
+# case 45: `#1` 条目的 manorID 必须是**活旗 id**（`manor_id_of`）—— 修"幽灵旗"（2026-10-11）
+#   IDA：客户端用条目里的 manorID **建旗**、但格子按**条目序号**(网格高 nibble)归属 →
+#   写死 `idx+1` 会在 per-life 换旗后与活旗 id 分叉，建出"有格子但玩家未绑"的幽灵旗（死亡不消失/划不出线）。
+fs._apply_mode(fs.MODE_LIMIT)
+fs.MATCH.manor_live.clear()
+_e45 = fs.build_manor_entries()
+assert int.from_bytes(_e45[0:4], "little") == 1, _e45[:7].hex()          # 缺省 = 索引+1
+fs.MATCH.manor_live[0] = 11                                              # 模拟"坑 0 换旗到 11"
+_e45b = fs.build_manor_entries()
+assert int.from_bytes(_e45b[0:4], "little") == 11, _e45b[:7].hex()       # ★必须跟随活旗 id
+assert int.from_bytes(_e45b[7:11], "little") == 2, _e45b[7:14].hex()     # 坑 1 仍基 id
+assert _e45b[4] == 0 and _e45b[11] == 0, _e45b[:14].hex()                # hasLine 仍 0
+fs.MATCH.manor_live.clear()
+print("case45 OK  (#1 条目 manorID = 活旗 id(manor_id_of)，修幽灵旗)")
+
 print("ALL OK")

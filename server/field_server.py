@@ -161,7 +161,11 @@ def build_manor_entries():
     """
     entries = bytearray()
     for idx, _ in enumerate(TEAM_SPAWNS):
-        entries += (idx + 1).to_bytes(4, "little")   # objectID(低 16) + 方向掩码/b（高 16 位 = 0）
+        # ★manorID 必须是**活旗 id**（`manor_id_of` = `MATCH.manor_live` 里的 per-life id，缺省 = 索引+1）。
+        #   原因（IDA 铁证，2026-10-11）：客户端用**条目里的 manorID 建旗**，而格子是按**条目序号**（网格高 nibble）归属的；
+        #   若这里写死 `idx+1`（基 id），换旗后与活旗 id（11+）分叉 → 客户端建出"有格子但玩家未绑定"的**幽灵旗**
+        #   （颜色可能对，但**死亡不消失、也划不出线** —— 用户 2026-10-11 实测现象）。
+        entries += (manor_id_of(idx) & 0xFFFFFFFF).to_bytes(4, "little")   # objectID(低16) + 方向掩码/b（高 16 位 = 0）
         entries += bytes([0])                         # ★hasLine=0（修"入局/重连触发 SetCurLine(NULL) 清线"）
         entries += bytes([0, 0])                      # nCells u16 = 0
     return bytes(entries)
