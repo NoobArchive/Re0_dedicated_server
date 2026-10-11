@@ -1000,6 +1000,11 @@ def _limit_ai_ramp():
         _o = _free[0]
         _t = SLOT_TEAM[_o]
         _sx, _sy = TEAM_SPAWNS[_t]
+        # ★2026-10-11：开局 AI 出生点**避开敌方（含真人）领地/位置**（贴脸出生会让真人客户端开局瞬间
+        #   本地判死误报；用户实测：B 队 AI 贴 A 队出生点 → 误归到 A 队真人击杀）。
+        _safe_sp = _safe_spawn_cell(_t)
+        if _safe_sp:
+            _sx, _sy = _safe_sp
         # ★manorID-per-life（2026-10-10 修正）：AI **一律新建旗**，绝不沿用掉线者留下的旧 id。
         #   对方客户端处理 `#2`(AI，同 objectID 已存在) 时会先 `RemovePlayer(旧真人)` → 旧旗被删空
         #   （`CManor::RemovePlayer` 尾调 `vtable[6]` 删除该旗）；若沿用同一 id，客户端就创建/绑定到
@@ -2447,6 +2452,7 @@ class FieldSession:
             self.finished = False          # 重进需重置（同一 conv 的会话会复用）
             self.join_ms = now_ms()
             self.joined = True
+            self._join_ms = now_ms()          # ★入局时刻（`@ENEMYOUT` 1s 静默窗用；2026-10-11）
             self.broadcast_score()
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
                      len(succeed), equip, sorted(MATCH.reals))
@@ -2672,7 +2678,14 @@ class FieldSession:
                 oid = int(mm.group(1)) if mm else 0
                 koid = int(mm.group(2)) if (mm and mm.group(2)) else 0
                 if oid:
-                    self.on_enemy_killed(oid, koid, skip=self)   # skip=上报者（它已本地判死）
+                    if now_ms() - getattr(self, "_join_ms", 0) < 1000:
+                        # ★2026-10-11（用户口径·简版）：入局后 **1s 静默窗** —— 实测开局 +0.3s 客户端
+                        #   误判"我杀了 B队AI"（@ENEMYOUT 5 1）→ 服务端照单计分（击杀者根本没动）。
+                        #   完整版（距离/轨迹/领地依据的归属校验）思路见 TODO。
+                        log.info("conv=%08x ENEMYOUT oid=%d killer=%d ignored（入局仅 %dms，静默窗）",
+                                 self.conv, oid, koid, now_ms() - getattr(self, "_join_ms", 0))
+                    else:
+                        self.on_enemy_killed(oid, koid, skip=self)   # skip=上报者（它已本地判死）
             elif b"@SCORE" in payload:
                 # 客户端上报 "@SCORE <nAllScore> <nAreaScore> <nComboScore> <nKillScore> <nKillCount>"
                 # 两套数据一次带回：
