@@ -665,20 +665,24 @@ def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
     ⚠️ 必须用**当前的活旗 id**（`manor_id_of`）且在 `manor_live.pop()` **之前**调用 —— 客户端按旗 id 匹配。
     """
     n = 0
+    cells = []
     hi = (manor_index & 0x0F) << 4
     for i in range(len(TERRITORY)):
         v = TERRITORY[i]
         if v != 0xFF and (v & 0xF0) == hi:
             TERRITORY[i] = 0xFF
             TERRITORY_OWNER[i] = 0xFF
+            cells.append((i % MANOR_W, i // MANOR_W))
             n += 1
-    if n and broadcast:
-        _mid = manor_id_of(manor_index)
-        _msg = build_clear_manor(_mid)
-        for _s in list(SESSIONS.values()):
-            if _s.joined and not _s.finished:
-                _s.send_field(_msg)
-        log.info("-> F2C #13 ClearManor id=%d (manor=%d cells=%d)", _mid, manor_index, n)
+    if cells and broadcast:
+        # ★按**格坐标**下发（分块 ≤255 格/包）：不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清必漏。
+        for _k in range(0, len(cells), 255):
+            _msg = build_clear_manor(cells[_k:_k + 255])
+            for _s in list(SESSIONS.values()):
+                if _s.joined and not _s.finished:
+                    _s.send_field(_msg)
+        log.info("-> F2C #13 ClearManor manor=%d cells=%d (chunks=%d)",
+                 manor_index, n, (len(cells) + 254) // 255)
     return n
 
 
