@@ -1,4 +1,4 @@
-"""第 7 轮：Match 级出局/结算逻辑冒烟测试（不依赖网络）。
+"""冒烟测试（不依赖网络）
 
 运行：在 `Re0_dedicated_server` 目录下 `python -m server.selftest.smoke_field7`
 （或直接 `python server/selftest/smoke_field7.py`）。

@@ -12,6 +12,10 @@ This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) w
 
 请详细阅读 CONTRIBUTING.md。很抱歉 AGENTS.md 暂时没有撰写内容，稍后处理。
 
+### Test before run
+
+在进行代码更改后运行新更改前，请完成冒烟测试(/server/selftest )，相关测试代码请您自己编写
+
 ## Useful files
 
 ### `"D:\粉刷匠大作战\2608新的逆向计划！\_agent-sandbox\gx_dump"` - 配置文件和 Lua 代码
