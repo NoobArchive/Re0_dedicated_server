@@ -147,17 +147,19 @@ def ratio_by_count(combo: int) -> int:
 
 
 def _manor_color(manor_index: int) -> int:
-    """该坑位的**颜色索引**（客户端 `#1` 条目里唯一的取色处）。
+    """该坑位的**颜色索引**（客户端 `#1` 条目与所有 `#17` 都必须取这里 → 同源）。
 
-    ⚠️ IDA（2026-10-11）：条目 = `[u32 manorID][u8 color]` + …；**第 5 字节就是颜色**，
-    之前误当成 `hasLine` 填 0 → 入局所有旗变 palette[0]（"错误的红色"）。
-    **团队战**：颜色取该坑所属**队伍**（`SLOT_TEAM`）而非坑位号；限时赛两者相同。
+    ★2026-10-11（用户实测"第二位进局玩家初始领地颜色错 / 颜色相近的领地"）：
+    **限时赛(FFA) 要一人一色**，只有**团战**才"同队同色"。旧实现无条件走 `SLOT_TEAM` 映射 →
+    FFA 里 index≥3 的坑位颜色**重复**（第 2 人拿到的是队色而非自己的颜色）。
     """
     try:
-        return TEAM_COLORS[SLOT_TEAM.get(manor_index + 1, manor_index)] & 0xFF
+        if MATCH.mode == MODE_TEAM:
+            return TEAM_COLORS[SLOT_TEAM.get(manor_index + 1, manor_index)] & 0xFF
+        return TEAM_COLORS[manor_index % len(TEAM_COLORS)] & 0xFF
     except Exception:
         try:
-            return TEAM_COLORS[manor_index] & 0xFF
+            return TEAM_COLORS[manor_index % len(TEAM_COLORS)] & 0xFF
         except Exception:
             return 1
 
