@@ -773,6 +773,7 @@ print("case42 OK  (规则B仅唯一真人生效: 1真人→胜 / 2真人→作�
 #   客户端第 4 字节读作 hasLine：非 0 且 nCells=0 → `SetCurLine(player, NULL)` 把玩家"当前线"置空
 #   → 现象"断线重连后画不出新轨迹线"。旧实现填的是 TEAM_COLORS[idx]（非 0）→ 本用例是回归保护。
 fs._apply_mode(fs.MODE_LIMIT)
+fs.MATCH.manor_live.clear()          # ★避免沿用前面用例（case41）留下的 per-life id
 _e44 = fs.build_manor_entries()
 assert len(_e44) == 7 * len(fs.TEAM_SPAWNS), len(_e44)
 for _i44 in range(len(fs.TEAM_SPAWNS)):
