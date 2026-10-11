@@ -2404,6 +2404,17 @@ class FieldSession:
             for _mig_m, _mig_id in _migrated.items():
                 # ★本项目已迁移（per-life 新 id）：网格里已剔除 → 用 `#17` 给**本机**补发
                 broadcast_manor_cells(_mig_m, manor_id=_mig_id, only=self)
+            # ★★ 2026-10-11（关键补齐）：`build_join_grid` 把**本机自己的格**从 `#1` 网格里剔除了，
+            #   而上面只补发"live != 基id"的旗 ⇒ **live == 基id 时，自己的格既不进网格也不补发** ✗
+            #   ⇒ 客户端那些格仍挂在上一次会话的旧旗对象（或分散在 per-life 多面旗）上 ⇒ 幽灵/HUD% 掉/拖不出线。
+            #   ⇒ 一律**全量补发一次自己的旗**（`#17` 会走 `AddManor`→工厂(已改为复用同一对象)→`Init`
+            #   ⇒ 其覆盖到的格都会**改挂到"当前活旗 id"** ✓）。走 outbox 摊发，避免突发。
+            try:
+                if self.manor_index is not None:
+                    broadcast_manor_cells(self.manor_index, manor_id=self.manor_id, only=self)
+                    log.info("join: 自己的旗全量补发 #17 manor=%d(id=%d)", self.manor_index, self.manor_id)
+            except Exception as _e:
+                log.info("join: 自己旗补发失败 %s", _e)
             MATCH.reals[oid] = self
             MATCH.account_slot[account] = oid             # ★本局记录（重连复用坑位）
             write_field_state()                           # ★落盘给 World 判断有无空位（2026-10-09）
