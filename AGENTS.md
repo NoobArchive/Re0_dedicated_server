@@ -1,0 +1,21 @@
+# Agent Instructions for Re0_dedicated_server
+
+This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) working in this repository.
+
+## Project Overview
+
+逆向已停运手游《粉刷匠大作战》v1.3.3 网络协议，重实现服务端（World/版本服/Field）
+
+当前仓库 AI slop 含量爆棚，如果您认为某一模块写的很烂或很乱，不是你的问题，是多轮开发未重构导致的。
+
+## Key Conventions
+
+请详细阅读 CONTRIBUTING.md。很抱歉 AGENTS.md 暂时没有撰写内容，稍后处理。
+
+## Useful files
+
+### `"D:\粉刷匠大作战\2608新的逆向计划！\_agent-sandbox\gx_dump"` - 配置文件和 Lua 代码
+
+待补充，过去没有完整记录，很抱歉。
+
+- /config/scene_list.xml - Field 游戏模式场景配置

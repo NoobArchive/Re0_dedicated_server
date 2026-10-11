@@ -2,6 +2,26 @@
 
 贡献时请一定阅读该文档，如果您使用 Agent 辅助，请让你的 Agent 读清所有项目，谢谢。
 
+## 如果你正好是 Agent
+
+Agent Git 提交身份: re0-dev <me@mizukoud.icu>
+
+代码提交和文档提交分开，我过去的疏忽导致错误地让 Agent 合并提交了（文档此时不可能记录提交哈希）
+
+暂时没写 agents.md，当前有以下 MCP 可用，如果某个 MCP 坏掉了请提醒用户
+
+- Everything search
+- MT 管理器 MCP (需 ADB 转发，可能偶尔 OpenCode 无法连接，此时使用 JSON-RPC)
+- IDA MCP (设备带有 HCLI 和 IDA Pro)
+
+本地开发目录：
+
+- `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\Re0_dedicated_server` -（当前目录）
+- `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\Re0_dedicated_client` - 客户端: re0hook Hook 和 Lua 更改
+- `Re0_dedicated_client/overlay/native_gamma/` - 最新已修补 libShellClient.so，配合 libre0hook.so
+- `"D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\_agent-sandbox-re0-261011"` - 沙盒/临时目录
+
+
 ## 代码指南
 
  - HACK 代码：实现不完全正确但当前开发测试阶段中必须使用的妥协代码应明确注释标注 HACKHACK yyMMddHHmm <提交者名称> hack原因，最佳实现方式
@@ -12,15 +32,16 @@
 游戏资产文件
 
 - `"D:\粉刷匠大作战\2608新的逆向计划！\_agent-sandbox\gx_dump"` - 游戏解包资源，包括 Lua 侧代码和配置文件
-- `"D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\native_Gamma\libShellClient.so.i64"` - 原始版本游戏引擎 Native (C++) 侧代码 的 IDB
+- `"D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\native_Gamma\libShellClient.so.i64"` - libShellClient.so 原始版本游戏引擎 Native (C++) 侧代码 的 IDB
 
 打包
 
 - `"D:\粉刷匠大作战\2608新的逆向计划！\Gamma引擎相关\FORMAT-NOTES.md"` - Gamma 引擎打包格式解析
 - `"D:\粉刷匠大作战\2608新的逆向计划！\Gamma引擎相关\gamma_formats.py"` - 相关实用工具脚本，可用于打包文件
 - `/storage/emulated/0/MT2/mcp/re0_apks/` - 客户端 APK 包体存放位置，请始终使用最新包体（最后修改时间）
+- 
 
-> 很显然，MT MCP 默认使用上一层目录，有的 Agent 配置好 MT MCP 便把上面的明确位置忘掉了
+> 很显然，MT MCP 默认使用 /storage/emulated/0/MT2/mcp/ 作为 home，有的 Agent 配置好 MT MCP 便直接在 home 里放安装包，把上面的明确位置忘掉了
 
 ## 模拟器环境
 
@@ -35,10 +56,11 @@ MuMu 模拟器，允许使用 Root 权限
 MT MCP 需 adb forward 8787 端口，http://127.0.0.1:8787/mcp
 
 > 有一次 Agent 没有读该文档，便开始想要不要用 AVD，于是发现用户费心布置的开发环境屁用没有。
+> 我知道更优雅的方式是通过 Android SDK 打包 APK ，但我们正好也有很直接的工具了
 
 ### 客户端日志
 
- `/storage/emulated/0/Android/data/com.shandagames.bop/files/log/202610/` - 最后修改时间
+ `/storage/emulated/0/Android/data/com.shandagames.bop(.bilibili)/files/log/202610/` - 最后修改时间
 
 ## 客户端打包须知
 
