@@ -2558,7 +2558,7 @@ class FieldSession:
             for _o2, _s2 in sorted(MATCH.reals.items()):
                 if _o2 not in _have:
                     _lines.append((_o2, manor_id_of(_s2.manor_index), []))
-            log.info("-> F2C #24 LineSync collect=%s", [(_o, len(_c)) for _o, _c in _lines] or "(空)")
+            log.info("-> F2C #24 LineSync collect=%s", [(_o, _m, len(_c)) for _o, _m, _c in _lines] or "(空)")
             if _lines:
                 self.send_field(build_line_sync(_lines))
             self.broadcast_score()
