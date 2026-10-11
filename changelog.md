@@ -28,6 +28,16 @@
   真因是**改完代码没重启 Field 进程**（跑的还是 11:50 启动的旧进程，不含新代码）。已重启（PID `38340`）；
   `cf19915` 给 `collect_line_sync` 加**无条件明细日志**（`oid/trail格数/joined/finished`）便于一步定位。
 
+## 2026-10-11（16:10）— ★治**幽灵领地**：`#13 ClearManor` 下发（`10612af`；客户端 `e31d4f0`）
+
+- 用户复测（本轮线同步修好后）：**重生后出现"同色但不属于自己"的地块**（引不出自己的线）。
+- IDA 查证（详见 `Re0_dedicated_client/TODO.md`）：`#3(killerID==0)` → `CGameScene::RemoveObject`(`0x337EE2`)
+  → `CManor::RemovePlayer`(`0x33E90E`) → `~CManor`(`0x33E9C8`) —— **只清两棵 Rb 树 + 自身解链，
+  从不遍历自身 unit 清格** ⇒ 旗销毁后格子永久残留 = 幽灵。服务端**时序是对的**（已排除）。
+- 修（`10612af`）：`clear_manor_cells()` 清 TERRITORY 的同时，用**当前活旗 id** 广播
+  **`#13 ClearManor` = `[13][u32 manorID]`**（必须早于 `#3(v,0)` 与 `manor_live.pop`）；
+  客户端 re0hook 遍历网格把该旗的格子逐个 `CManor::RemoveUnit`。自测 **46 例全过**；Field 已重启（PID 14216）。
+
 ## 2026-10-11（15:30）— 修"**他人领地上的轨迹线重连不同步**"（`b906bc3`）
 
 - 用户实测（`#24` 上线后）：**空地上的线同步 ✓，压在"非自己领地"上的线仍同步不出来** ✗。
