@@ -681,13 +681,11 @@ def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
             cells.append((i % MANOR_W, i // MANOR_W))
             n += 1
     if cells and broadcast:
-        # ★按**格坐标**下发（不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清必漏）。
-        # ★★ 节奏（2026-10-11 ANR 复盘）：逐格"清格+重绘"在客户端是**重活**（`RemoveUnit` 里还会
-        #   跑 `OnRemoveUnit` 遍历该格角色列表）。实测把 4050 格（16 包）**同一毫秒**灌进去 →
-        #   客户端网络线程长时间占用 → **ANR**。这里改用现成的 `outbox` 摊发（每轮 24 条），
-        #   并把分块缩到 64 格/包（≈130B），让每包活儿很小；总格数再设上限兜底。
-        cells = cells[:CLEAR_MANOR_MAX]
-        _msgs = [build_clear_manor(cells[_k:_k + CLEAR_MANOR_CHUNK])
+        # ★按**格坐标** + **目标旗 id** 下发（2026-10-11 定稿）：客户端只清"①id 命中 或 ②已销毁/残留"的格，
+        #   其它活旗的格不动（避免把"刚圈好的地"清成空地皮）。分块 ≤255 格/包。
+        _mid = manor_id_of(manor_index)          # ★必须在 manor_live.pop() 之前取
+        cells = cells[:CLEAR_MANOR_MAX]          # ★上限兜底（防极端大旗把客户端打死）
+        _msgs = [build_clear_manor(cells[_k:_k + CLEAR_MANOR_CHUNK], _mid)
                  for _k in range(0, len(cells), CLEAR_MANOR_CHUNK)]
         for _s in list(SESSIONS.values()):
             if _s.joined and not _s.finished:
@@ -2103,7 +2101,11 @@ class FieldSession:
         if not cells or not SEND_MANOR_FILL:
             return
         cells = cells[:MANOR_FILL_MAX]
-        msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
+        # ★用与 `#1` 条目/初始领地**同源**的取色（2026-10-11）：`self.color` 是入局时按 `TEAM_COLORS[team]` 写的，
+        #   而限时赛里 `manor_index = oid-1`(0..9)、`team = SLOT_TEAM[oid]`(0..2) **不是一回事** ⇒
+        #   填充出来的格子会被上成"队色"而不是自己的色（用户实测"大领地颜色错/被对方看到异色"）。
+        _fcol = _manor_color(self.manor_index)
+        msgs = [build_notify_manor_create(self.manor_id, (cx, cy), _fcol, side)
                 for (cx, cy, side) in FieldSession._squares_for(cells)]
         log.info("PROBE #17 FILL oid=%d manor_id=%d self.color=%d _manor_color(idx=%d)=%d cells=%d",
                  self.object_id, self.manor_id, self.color, self.manor_index,

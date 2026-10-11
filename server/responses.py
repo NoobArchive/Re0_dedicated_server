@@ -808,18 +808,19 @@ def build_line_sync(lines) -> bytes:
 
 CLEAR_MANOR_ID = 13        # ★自选 id：原生表 0..30 里 **13 号槽位空**（原生未注册、Lua 也未用）
 
-def build_clear_manor(cells) -> bytes:
-    """RE0 `#13 ClearManor`：让客户端把**这些格子**从场景网格里清掉（治幽灵领地）。
+def build_clear_manor(cells, manor_id: int = 0) -> bytes:
+    """RE0 `#13 ClearManor`：让客户端把**这些格子**清掉（治幽灵领地）。
 
-    载荷 `u8 msgID=13, u16 nCells, nCells×(u8 x, u8 y)`（单包 ≤255 格，≈514B，远低于 1023B 帧上限）。
-    ★按**格坐标**而不是旗 id：实测两端"旗 id 口径"不一致（同一条 `id` 一端 `cleared=2219`、
-    另一端 `cleared=0`）⇒ 按 id 清必漏。客户端 handler 对每格取 `GetManorUnit` → 直接对
-    其 `+8`(所属旗) 调 `CManor::RemoveUnit` + 让该格重绘，**完全不比较 id**。
-    ⚠️ 仍需**早于** `#3(v,0)`（销毁旗）到达：那时旗对象还活着。
+    载荷 `u8 msgID=13, u32 manorID, u16 nCells, nCells×(u8 x, u8 y)`（单包 ≤255 格，≈518B）。
+    客户端清格判据（2026-10-11 定稿，避免误伤"已被别人合法占用"的格）：
+      ① 该格所属旗的 **id == 本消息的 manorID** → 清（含"同 id 不同对象"的情形）；
+      ② 该格所属旗是**已销毁/残留**（`GetManor(id) != owner`）→ 清；
+      ③ 其它**活旗** → **不清**（否则会把"刚圈好的地"清成空地皮，实测）。
     """
     cs = list(cells)
     n = min(len(cs), 255)
     b = bytearray([CLEAR_MANOR_ID])
+    b += (int(manor_id) & 0xFFFFFFFF).to_bytes(4, "little")
     b += n.to_bytes(2, "little")
     for (x, y) in cs[:n]:
         b += bytes([int(x) & 0xFF, int(y) & 0xFF])
