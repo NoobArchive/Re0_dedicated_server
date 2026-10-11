@@ -10,6 +10,8 @@ Agent Git 提交身份: re0-dev <me@mizukoud.icu>
 
 暂时没写 agents.md，当前有以下 MCP 可用，如果某个 MCP 坏掉了请提醒用户
 
+如果你找不到用户指定的相关文件，请重读该文档，不要手动去尝试研究解包流程
+
 - Everything search
 - MT 管理器 MCP (需 ADB 转发，可能偶尔 OpenCode 无法连接，此时使用 JSON-RPC)
 - IDA MCP (设备带有 HCLI 和 IDA Pro)
