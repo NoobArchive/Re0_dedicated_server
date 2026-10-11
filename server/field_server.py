@@ -1396,14 +1396,14 @@ class FieldSession:
             self.trail_set.clear()
             return None
 
-        # 2) 敌方领地：撞墙（★同理：本格若还在自己的 trail 里 → 是"自己的线格被别的旗误标/被敌方覆盖"，
-        #   不清 trail，交给 3) 的对撞/自交逻辑）
-        if v != 0xFF and i not in self.trail_set:
-            self.trail.clear()
-            self.trail_set.clear()
-            return ("hit", 0)
+        # 2) 非自己领地（他人领地）：**不清 trail**，与"空地"同处理 → 继续走 3) 的加尾/自交逻辑。
+        #    依据（IDA 2026-10-11）：客户端 `CPlayer::OnSetPosition` 在**任何**格子上都会
+        #    `curLine->AddUnit(该格 line unit, NULL)`（只有"回到自己领地"才走闭环 `vt+112`），
+        #    即**在他人领地上照样延长线**。旧实现这里 `trail.clear()` → 只要线有一段压在别人领地上，
+        #    服务端 trail 就整条丢失 → **重连时那条线同步不出来**（用户 2026-10-11 实测现象）。
+        #    ⚠️ 返回值 `("hit", 0)` 已无用（调用点只认 `"fill"`），故本分支直接删除。
 
-        # 3) 空格
+        # 3) 空格 / 他人领地
         # 3a) 回退一格 → 收线
         if len(self.trail) >= 2 and cell == self.trail[-2]:
             tail = self.trail.pop()
