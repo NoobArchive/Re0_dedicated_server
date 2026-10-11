@@ -777,10 +777,12 @@ _e44 = fs.build_manor_entries()
 assert len(_e44) == 7 * len(fs.TEAM_SPAWNS), len(_e44)
 for _i44 in range(len(fs.TEAM_SPAWNS)):
     _b44 = _e44[_i44 * 7:(_i44 + 1) * 7]
-    assert int.from_bytes(_b44[0:2], "little") == _i44 + 1, _b44.hex()
-    assert _b44[2] != 0, "方向掩码不得为 0（否则 nCells==1 时客户端死循环）"
+    # 整条 = [u16 oid][u8 dir=0][u8 b=0][u8 hasLine=0][u16 nCells=0]
+    #   dir=0 安全：不发格子(nCells=0) → 客户端不进入 nCells==1 的方向查找分支（不会死循环）
+    assert _b44 == (_i44 + 1).to_bytes(2, "little") + b"\x00\x00\x00\x00\x00", (_i44, _b44.hex())
+    assert _b44[2] == 0 and _b44[3] == 0        # 方向/b（无格子时无意义 → 0）
     assert _b44[4] == 0, ("hasLine 必须为 0，否则入局/重连会清线", _b44.hex())
     assert int.from_bytes(_b44[5:7], "little") == 0, _b44.hex()
-print("case44 OK  (#1 manor 条目: hasLine=0(不清线) / 方向非0 / 每条恒 7B)")
+print("case44 OK  (#1 manor 条目: hasLine=0(不清线) / 每条恒 7B / 无格子时方向字节可 0)")
 
 print("ALL OK")
