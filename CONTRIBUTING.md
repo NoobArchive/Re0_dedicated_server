@@ -61,6 +61,7 @@ MT MCP 需 adb forward 8787 端口，http://127.0.0.1:8787/mcp
 ### 客户端日志
 
  `/storage/emulated/0/Android/data/com.shandagames.bop(.bilibili)/files/log/202610/` - 最后修改时间
+ `/data/tombstones/` - Native 崩溃，最后修改时间
 
 ## 客户端打包须知
 
