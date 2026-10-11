@@ -796,10 +796,18 @@ def build_line_sync(lines) -> bytes:
     b = bytearray([LINE_SYNC_ID & 0xFF])
     lines = list(lines or ())
     b.append(len(lines) & 0xFF)
-    for _oid, _cells in lines:
+    for _item in lines:
+        # ★每条 = `oid, manor_id, cells`（2026-10-11：加 u32 manor_id —— 客户端据此把 `player+292`
+        #   改绑到"服务端认为该玩家应有的那面旗"，修 per-life 新 id 造成的"我的旗只拥有一部分格"）
+        if len(_item) == 3:
+            _oid, _mid, _cells = _item
+        else:
+            _oid, _cells = _item
+            _mid = 0
         _cs = list(_cells)
         n = min(len(_cs), 255)
         b.append(int(_oid) & 0xFF)
+        b += (int(_mid) & 0xFFFFFFFF).to_bytes(4, "little")
         b.append(n)
         for (x, y) in _cs[:n]:
             b += bytes([int(x) & 0xFF, int(y) & 0xFF])

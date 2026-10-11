@@ -886,7 +886,7 @@ def collect_line_sync(max_bytes: int = LINE_SYNC_MAX_BYTES):
             log.info("line_sync: 预算不足，跳过 oid=%d cells=%d（本包已用 %dB）", _o, _n, used)
             continue
         used += _need
-        out.append((_o, _cells[:_n]))
+        out.append((_o, manor_id_of(_s.manor_index), _cells[:_n]))
     log.info("line_sync 明细 oid/trail/joined/finished: %s", _dbg)
     return out
 
@@ -2543,10 +2543,10 @@ class FieldSession:
             #   对这类条目**只做"旗对象重绑"**（把 `player+292` 绑到真正拥有格子的那面旗）。原因：重绑
             #   原先只在"有轨迹线的玩家"条目上跑 ⇒ 没在画线的玩家（=`collect=(空)`）永远得不到重绑 ⇒
             #   "自己领地是幽灵/拖不出线/HUD 0%"。
-            _have = {o for (o, _c) in _lines}
+            _have = {o for (o, *_r) in _lines}
             for _o2, _s2 in sorted(MATCH.reals.items()):
                 if _o2 not in _have:
-                    _lines.append((_o2, []))
+                    _lines.append((_o2, manor_id_of(_s2.manor_index), []))
             log.info("-> F2C #24 LineSync collect=%s", [(_o, len(_c)) for _o, _c in _lines] or "(空)")
             if _lines:
                 self.send_field(build_line_sync(_lines))

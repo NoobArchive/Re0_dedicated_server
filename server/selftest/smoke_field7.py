@@ -815,11 +815,13 @@ _s1.joined = True
 fs.MATCH.reals[1] = _s1
 _s1.trail = [(3, 4), (4, 4), (5, 4)]
 _s_lines = fs.collect_line_sync()
-assert _s_lines == [(1, [(3, 4), (4, 4), (5, 4)])], _s_lines
+assert _s_lines == [(1, 1, [(3, 4), (4, 4), (5, 4)])], _s_lines        # (oid, manor_id, cells)
 _p46 = _bls(_s_lines)
-assert _p46[0] == 24 and _p46[1] == 1, _p46.hex()
-assert _p46[2] == 1 and _p46[3] == 3, _p46.hex()            # oid=1, nCells=3
-assert _p46[4:10] == bytes([3, 4, 4, 4, 5, 4]), _p46.hex()  # 按行走顺序摊平
+assert _p46[0] == 24 and _p46[1] == 1, _p46.hex()                     # msgID, nLines
+assert _p46[2] == 1, _p46.hex()                                       # oid=1
+assert int.from_bytes(_p46[3:7], "little") == 1, _p46.hex()           # ★manor_id
+assert _p46[7] == 3, _p46.hex()                                       # nCells=3
+assert _p46[8:14] == bytes([3, 4, 4, 4, 5, 4]), _p46.hex()            # 按行走顺序摊平
 _s1.trail = [(9, 9)]
 assert fs.collect_line_sync() == [], fs.collect_line_sync() # 1 格 → 跳过
 fs.MATCH.reals.clear()
