@@ -2400,14 +2400,6 @@ class FieldSession:
                                                       manor_grid=grid, extra=manor_entries,
                                                       item_count=item_n, item_entries=item_entries)
             self.send_field(succeed)
-            # ★(b) 颜色刷新（2026-10-11）：IDA 证实 `CGameScene::AddManor`(0x338FEC) **无论新建/复用都会设色**
-            #   （末尾 `(*vt+228)(id,color)`）⇒ `#17` 能刷新旗色（这也解释了"重生后颜色恢复"）。
-            #   而 (a) 那轮**去掉了给"自己的旗"补发 `#17`** ⇒ 本地自己那面旗少了这次设色 → 只有本地玩家看自己领地的颜色错
-            #   （房主看是对的，因为它是按 `#1` 条目建的外人旗）。
-            #   这里补一条 `size_blocks=0` 的 `#17`：`AddManor` 里 `size==0` ⇒ **不填格、只设色** ✓。
-            self.send_field(build_notify_manor_create(self.manor_id,
-                                                      TEAM_SPAWNS[self.manor_index],
-                                                      _manor_color(self.manor_index), 0, 0))
             for _mig_m, _mig_id in _migrated.items():
                 # ★本项目已迁移（per-life 新 id）：网格里已剔除 → 用 `#17` 给**本机**补发
                 broadcast_manor_cells(_mig_m, manor_id=_mig_id, only=self)
