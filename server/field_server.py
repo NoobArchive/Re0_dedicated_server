@@ -660,7 +660,8 @@ CLEAR_MANOR_CHUNK = 64      # `#13 ClearManor` 每包格数（≈130B；小包 �
 CLEAR_MANOR_MAX = 2048      # 单次清除上限（防御：极端大的旗别把客户端打死；超出部分保持幽灵）
 
 
-def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。
+def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
+    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。
 
     ★同时广播 `#13 ClearManor`（re0hook 客户端 handler）：服务端清了 TERRITORY 不代表**客户端**
     也会把格子抹掉 —— IDA 铁证（2026-10-11）：`~CManor` 只清两棵 Rb 树、**从不遍历自身 unit 清格** ⇒
