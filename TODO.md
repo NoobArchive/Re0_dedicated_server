@@ -18,8 +18,13 @@
   本人/新入局者属**新 id** → 颜色/归属不同（另会表现为"重生后旧领地残留"）。
   ▸ 其它既有不一致（**团队战**才触发，限时赛无影响）：`create_initial_territory`/`broadcast_manor_cells` 用
   `TEAM_COLORS[manor_index]`（坑位号），而实时画地 `send_manor_fill` 用 `self.color`(=`TEAM_COLORS[team]`)。
-  → 修法候选：统一颜色取 `TEAM_COLORS[SLOT_TEAM[oid]]`；**重生换旗时把"旧旗销毁"广播给所有人**；
-  或入局后延迟一次全量 resync。验证：双端同屏比对"同一格"的 `#17 +17` 与 manor id（field 日志已打印收发）。
+  → 修法候选：统一颜色取 `TEAM_COLORS[SLOT_TEAM[oid]]`。
+  ▸ **IDA 追加（2026-10-11）**：`#3` 载荷 = `[3][u8 oid][u8 killer]`，客户端侧是 `CGameAppClient::NotifyPlayerDie`
+  → `CGameMain::NotifyPlayerDie`（**死亡表现/计分/特效**），**不是**"销毁/清地"消息；`killer==0` 也走同一函数。
+  ⇒ **"死亡清地"没有现成的服务端→客户端清格消息**：客户端领地由"旗对象"持有，只有把玩家从旗里**移除**（空旗被删）
+  才会连领地一起清（`#3(id,0)` 能触发该路径的旧说法**未证实**，需再核客户端 `RemovePlayer` 的调用条件）。
+  ▸ 下一步（用 IDA）：查客户端 `CManor::RemovePlayer` 的**调用点**（谁在什么消息里调）→ 定出"让对端删旗"的正规做法
+  （候选：发该玩家的 `#2` 且 manor 绑定改为"无旗/0"，或找到真正的 destroy 消息）。
 
 
 - [ ] **轨迹线同步**（迟到者/重连者看不到"别人正在画的线"）：逆向发现 `#1` 的 manor 条目本来就带"线段"
