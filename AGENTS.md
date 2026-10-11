@@ -23,3 +23,9 @@ This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) w
 待补充，过去没有完整记录，很抱歉。
 
 - /config/scene_list.xml - Field 游戏模式场景配置
+
+## Research docs
+
+现追增专题目录，部分比较难啃的难关与坑点可以在这里呈现
+
+Re0_dedicated\docs\additional-research
