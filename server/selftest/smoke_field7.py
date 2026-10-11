@@ -796,7 +796,7 @@ fs.MATCH.manor_live[0] = 11                                              # 模�
 _e45b = fs.build_manor_entries()
 assert int.from_bytes(_e45b[0:4], "little") == 11, _e45b[:7].hex()       # ★必须跟随活旗 id
 assert int.from_bytes(_e45b[7:11], "little") == 2, _e45b[7:14].hex()     # 坑 1 仍基 id
-assert _e45b[4] == 0 and _e45b[11] == 0, _e45b[:14].hex()                # hasLine 仍 0
+assert _e45b[4] == fs._manor_color(0) and _e45b[11] == fs._manor_color(1), _e45b[:14].hex()   # 颜色照实填
 fs.MATCH.manor_live.clear()
 print("case45 OK  (#1 条目 manorID = 活旗 id(manor_id_of)，修幽灵旗)")
 
