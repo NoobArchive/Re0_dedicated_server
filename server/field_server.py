@@ -144,19 +144,30 @@ def ratio_by_count(combo: int) -> int:
 
 
 
+def _manor_color(manor_index: int) -> int:
+    """该坑位的**颜色索引**（客户端 `#1` 条目里唯一的取色处）。
+
+    ⚠️ IDA（2026-10-11）：条目 = `[u32 manorID][u8 color]` + …；**第 5 字节就是颜色**，
+    之前误当成 `hasLine` 填 0 → 入局所有旗变 palette[0]（"错误的红色"）。
+    **团队战**：颜色取该坑所属**队伍**（`SLOT_TEAM`）而非坑位号；限时赛两者相同。
+    """
+    try:
+        return TEAM_COLORS[SLOT_TEAM.get(manor_index + 1, manor_index)] & 0xFF
+    except Exception:
+        try:
+            return TEAM_COLORS[manor_index] & 0xFF
+        except Exception:
+            return 1
+
+
 def build_manor_entries():
     """`#1` 的 manor 条目段（客户端 `0x389142` 解析，共 manor_count 条；**每条固定 7 字节**）。
 
-    ★客户端**真实**布局（反汇编 + IDA 复核，2026-10-10/11）：
-      `[u16 objectID][u8 方向掩码][u8 b][u8 hasLine][u16 nCells]` + `nCells × (u8 x,u8 y,u8 val)`；
-      处理：`GetPlayerByObjectID(0x3365C4)` → 首格 `CreateManorLine(0x33DEC4)` → 其余格 `line->vt[+0x14]` →
-      收尾 `hasLine != 0` 时 `CPlayerClient::SetCurLine(player, 线)`（`0x394EDC`）。
-      ⇒ **`nCells=0` + `hasLine!=0` = `SetCurLine(player, NULL)`（把该玩家的"当前线"置空）**。
-
-    ⚠️⚠️ **旧实现把 `TEAM_COLORS[idx]`（非 0）填在第 4 字节**（客户端读作 **hasLine**）→ **每次入局/重连都被清线**：
-      用户 2026-10-11 实测"断线重连后画不出新轨迹线（另一方也偶发无法创建新线）"。**此处改为 0**（不触发 SetCurLine）。
-    ⚠️ 第 2 字节是**方向掩码**（`nCells==1` 时客户端在 `0x3891AA` 找其置位 → 填 0 会**死循环 ANR**）；
-      本实现无格子 → 不进入该分支，仍填 2（"右"）保险。
+    ⚠️ 真实布局（IDA `0x388C4C`，2026-10-11）：条目 = **`[u32 manorID][u8 color]`** +（其后客户端还会读
+      `u8 nPlayers` 与"玩家记录段（1B+4B+4B+217B ctx…，含线数据）"，**服务端从不发** → 客户端越界读、
+      靠流尾零填充侥幸不炸）。**格子不由本段给出**：客户端按**条目序号**从 RLE 网格（高 nibble = manor 索引）挑格子建 unit。
+      ⇒ ① `manorID` 必须是**活旗 id**（否则与网格 nibble 分叉 → "幽灵旗"：有格子但玩家没绑 → 死亡不消失/划不出线）；
+        ② 第 5 字节 = **颜色**（客户端唯一取色处，绝不能填 0 —— 曾误当 hasLine 填 0 → 入局全变 palette[0] 的"错误红色"）。
     ⚠️ 整条 `#1` payload 必须 **≤1023B**（shell 帧 `sizeHi≤3`）→ 本函数**保持每条 7 字节**（不追加线格）。
     """
     entries = bytearray()
@@ -165,9 +176,9 @@ def build_manor_entries():
         #   原因（IDA 铁证，2026-10-11）：客户端用**条目里的 manorID 建旗**，而格子是按**条目序号**（网格高 nibble）归属的；
         #   若这里写死 `idx+1`（基 id），换旗后与活旗 id（11+）分叉 → 客户端建出"有格子但玩家未绑定"的**幽灵旗**
         #   （颜色可能对，但**死亡不消失、也划不出线** —— 用户 2026-10-11 实测现象）。
-        entries += (manor_id_of(idx) & 0xFFFFFFFF).to_bytes(4, "little")   # objectID(低16) + 方向掩码/b（高 16 位 = 0）
-        entries += bytes([0])                         # ★hasLine=0（修"入局/重连触发 SetCurLine(NULL) 清线"）
-        entries += bytes([0, 0])                      # nCells u16 = 0
+        entries += (manor_id_of(idx) & 0xFFFFFFFF).to_bytes(4, "little")   # u32 manorID（★活旗 id）
+        entries += bytes([_manor_color(idx)])         # ★u8 color（客户端**唯一**取色处；不可为 0/错值）
+        entries += bytes([0, 0])                      # 其余 2 字节（客户端不读；保持每条 7B 不变）
     return bytes(entries)
 
 

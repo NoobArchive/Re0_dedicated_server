@@ -778,13 +778,12 @@ _e44 = fs.build_manor_entries()
 assert len(_e44) == 7 * len(fs.TEAM_SPAWNS), len(_e44)
 for _i44 in range(len(fs.TEAM_SPAWNS)):
     _b44 = _e44[_i44 * 7:(_i44 + 1) * 7]
-    # 整条 = [u16 oid][u8 dir=0][u8 b=0][u8 hasLine=0][u16 nCells=0]
-    #   dir=0 安全：不发格子(nCells=0) → 客户端不进入 nCells==1 的方向查找分支（不会死循环）
-    assert _b44 == (_i44 + 1).to_bytes(2, "little") + b"\x00\x00\x00\x00\x00", (_i44, _b44.hex())
-    assert _b44[2] == 0 and _b44[3] == 0        # 方向/b（无格子时无意义 → 0）
-    assert _b44[4] == 0, ("hasLine 必须为 0，否则入局/重连会清线", _b44.hex())
-    assert int.from_bytes(_b44[5:7], "little") == 0, _b44.hex()
-print("case44 OK  (#1 manor 条目: hasLine=0(不清线) / 每条恒 7B / 无格子时方向字节可 0)")
+    # 条目 = [u32 manorID(活旗 id)][u8 color(★客户端唯一取色处)][u8 0][u8 0]（每条恒 7B）
+    assert int.from_bytes(_b44[0:4], "little") == _i44 + 1, _b44.hex()
+    assert _b44[4] == fs._manor_color(_i44), ("颜色必须是该坑位的颜色", _b44.hex())
+    assert _b44[4] != 0 or fs._manor_color(_i44) == 0, ("颜色不应被填成 0", _b44.hex())
+    assert _b44[5] == 0 and _b44[6] == 0, _b44.hex()
+print("case44 OK  (#1 manor 条目: [u32 活旗id][u8 ★颜色][2 字节填充], 每条恒 7B)")
 
 # case 45: `#1` 条目的 manorID 必须是**活旗 id**（`manor_id_of`）—— 修"幽灵旗"（2026-10-11）
 #   IDA：客户端用条目里的 manorID **建旗**、但格子按**条目序号**(网格高 nibble)归属 →
