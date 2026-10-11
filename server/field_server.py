@@ -716,6 +716,24 @@ def _send_manor_player(manor_msg, player_msg, skip=None):
         s.send_field_many(msgs)
 
 
+def team_cell_owner(manor_index: int, x: int, y: int, oid: int) -> int:
+    """某格的 **归属成员 oid**（★团队战必须在队员间平分！2026-10-11 用户实测）。
+
+    限时赛（1 人 1 队）→ 恒为 `oid`；
+    **团队战**（2 人 1 队）→ 按棋盘格 `((x+y)&1)` 在 `TEAM_MEMBER_OIDS[team]` 两人间平分（与
+    `split_team_manor_owners` 同口径）——否则"真人建立/上报、AI 从不上报"会让**真人独吞整队领地分**。
+    """
+    if MATCH.mode != MODE_TEAM:
+        return oid
+    try:
+        _mem = TEAM_MEMBER_OIDS[manor_index]
+    except Exception:
+        return oid
+    if not _mem:
+        return oid
+    return _mem[0] if (((x + y) & 1) == 0) else (_mem[1] if len(_mem) > 1 else _mem[0])
+
+
 def create_initial_territory(manor_index: int, oid: int, center, half: "int | None" = None,
                              extra_recipient=None, broadcast: bool = True,
                              manor_id: "int | None" = None):
@@ -742,7 +760,7 @@ def create_initial_territory(manor_index: int, oid: int, center, half: "int | No
         for xx in range(x0, x0 + side):
             i = base + xx
             TERRITORY[i] = mark
-            TERRITORY_OWNER[i] = oid
+            TERRITORY_OWNER[i] = team_cell_owner(manor_index, xx, yy, oid)
     # 一条 `#17`：`CManor::Init` 以 (x,y) 为中心填 size/16 格见方（side=5 → 5×5）；
     # valuation 填 0（+13，见 responses.build_notify_manor_create 的 IDA 复核注释）。
     if broadcast:
@@ -2541,7 +2559,9 @@ class FieldSession:
                         #   （方案B NOP 后每个玩家都走本地基类圈地）。若该格已**被本队成员持有**（owner）→
                         #   保持首次上报者（=真正产生该格的本地客户端；队友的报告是经服务端转发后迟到的重复）。
                         if TERRITORY_OWNER[i2] not in TEAM_MEMBER_OIDS[self.manor_index]:
-                            TERRITORY_OWNER[i2] = self.object_id
+                            # ★团队战：归属在**队员间按棋盘格平分**（限时赛=自己）；否则"真人上报、AI 不上报"
+                            #   会让真人独吞整队领地分（用户 2026-10-11 实测）。
+                            TERRITORY_OWNER[i2] = team_cell_owner(self.manor_index, mx, my, self.object_id)
                         TERRITORY[i2] = ((self.manor_index & 0x0F) << 4) | (self.color & 0x0F)
                         applied += 1
                     elif op == 2:

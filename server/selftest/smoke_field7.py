@@ -251,14 +251,17 @@ fs.territory_reset()
 p1, p2, e1 = FakeSess(1, 0), FakeSess(4, 0), FakeSess(2, 1)
 p1.color, p2.color, e1.color = fs.TEAM_COLORS[0], fs.TEAM_COLORS[0], fs.TEAM_COLORS[1]
 idx = 106 * fs.MANOR_W + 43
+# ★2026-10-11 新语义：团队战归属**按棋盘格确定**（队员平分），不再是"首次上报者"。
+_split_own = fs.team_cell_owner(0, 43, 106, 1)
+assert _split_own in (1, 4), _split_own
 p1._feed_manor([(43, 106, 1)])
-assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
-p2._feed_manor([(43, 106, 1)])          # 队友迟到重复 → 不翻转
-assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
-e1._feed_manor([(43, 106, 1)])          # 敌队占领 → 翻转
-assert fs.TERRITORY_OWNER[idx] == 2, fs.TERRITORY_OWNER[idx]
-p1._feed_manor([(43, 106, 1)])          # 夺回 → 翻转回来
-assert fs.TERRITORY_OWNER[idx] == 1, fs.TERRITORY_OWNER[idx]
+assert fs.TERRITORY_OWNER[idx] == _split_own, fs.TERRITORY_OWNER[idx]
+p2._feed_manor([(43, 106, 1)])          # 队友重复上报 → 归属不变（确定性）
+assert fs.TERRITORY_OWNER[idx] == _split_own, fs.TERRITORY_OWNER[idx]
+e1._feed_manor([(43, 106, 1)])          # 敌队占领 → 翻转（敌队同样按棋盘分给其队员）
+assert fs.TERRITORY_OWNER[idx] == fs.team_cell_owner(1, 43, 106, 2), fs.TERRITORY_OWNER[idx]
+p1._feed_manor([(43, 106, 1)])          # 夺回 → 回到本队（棋盘归属）
+assert fs.TERRITORY_OWNER[idx] == _split_own, fs.TERRITORY_OWNER[idx]
 print("case10 OK  (同队重复上报保持生产者；敌队覆盖/夺回正常)")
 
 # case 11: @SELFOUT <killer> → 击杀者记分；无参数（旧客户端/自杀）→ 不记分
