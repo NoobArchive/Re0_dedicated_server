@@ -2539,6 +2539,14 @@ class FieldSession:
             #   必须在 `#2`（建玩家）/`#11`（SetDirector）之后——re0hook handler 靠 `GetCharacterByID` 取人、
             #   读 `player+292` 取旗；两者缺一都会跳过该条线（不会崩）。
             _lines = collect_line_sync()
+            # ★2026-10-11：给**每个在场真人**补一条 `nCells=0` 的"仅检查"条目 —— re0hook 的 `#24` handler
+            #   对这类条目**只做"旗对象重绑"**（把 `player+292` 绑到真正拥有格子的那面旗）。原因：重绑
+            #   原先只在"有轨迹线的玩家"条目上跑 ⇒ 没在画线的玩家（=`collect=(空)`）永远得不到重绑 ⇒
+            #   "自己领地是幽灵/拖不出线/HUD 0%"。
+            _have = {o for (o, _c) in _lines}
+            for _o2, _s2 in sorted(MATCH.reals.items()):
+                if _o2 not in _have:
+                    _lines.append((_o2, []))
             log.info("-> F2C #24 LineSync collect=%s", [(_o, len(_c)) for _o, _c in _lines] or "(空)")
             if _lines:
                 self.send_field(build_line_sync(_lines))
