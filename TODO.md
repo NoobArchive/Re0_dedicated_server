@@ -9,17 +9,18 @@
 ## 2026-10-10（四测反馈，待处理）
 
 - [ ] **★同一块领地，两端显示的颜色/归属不一致**（用户 2026-10-10 深夜实测；**重连前就会出现**）：
-  疑点（静态审查，待真机日志验证）：
-  1. **颜色来源不一致**：实时画地走 `send_manor_fill` → `build_notify_manor_create(self.manor_id, …, self.color)`
-     （`self.color` 入局时 = `TEAM_COLORS[team]`）；而入局快照/补发走 `broadcast_manor_cells` / `create_initial_territory`
-     → `TEAM_COLORS[manor_index]`（**坑位号**）。**团队战**里 `team != manor_index`（如 slot3 属 team0）→ 两处颜色**必然不同**。
-  2. **per-life 换旗只在"入局者"侧同步**：`broadcast_manor_cells(_mig_m, manor_id=_mig_id, only=self)` —— 重生换新 manorID 后，
-     **其他在场客户端**可能仍持旧 id/旧颜色 → 同一格两边归属不同（FFA 里 `team==manor_index`，故 FFA 的跨端差异更可能出在这里）。
-  → 验证：① 团队战下比对"同一格"在两端显示的 manor 颜色（`#17` 的 `+17` 字段/客户端按 id 取色）；
-  ② 让一人重生（换旗）后，抓**另一端**是否收到对应的 `#17`（新 id）与 `#3`（销旧 id）；
-  ③ 看 `MATCH.manor_live` 与两端实际持有的 id 是否一致。
-  → 修法候选：把 `TEAM_COLORS[manor_index]` 统一成 `TEAM_COLORS[SLOT_TEAM[oid]]`；重生换旗后**向所有人**补发新 `#17` + 销旧 id；
-  或定期/入局时向所有人做一次全量 resync。
+  ▸ **IDA 已确认（2026-10-11）**：`#17` handler（`0x3883A4` = `OnMsgCommand<CF2C_NotifyManorCreate>`）把
+  **payload+17（u8 颜色）** 作为最后参数交给场景虚函数 `vtable+252` —— **颜色完全由服务端载荷决定，客户端不按 manor id 取色**。
+  ⇒ 跨端不一致 = **服务端给两端的 (manor id, color) 不同**。
+  ▸ **首要嫌疑（已定位到行）**：**重生换旗时只发新旗、没给"其他人"发旧旗的销毁**：
+  `respawn()`（`field_server.py` 1657/1675/1676）对本人 + `_send_manor_player(..., skip=self)` 发新 `#17`，
+  但**未见旧 manor id 的销毁**（应给其他人 `#3`(旧id,0) 之类）→ 其他人画面里同一批格仍属**旧 id**，
+  本人/新入局者属**新 id** → 颜色/归属不同（另会表现为"重生后旧领地残留"）。
+  ▸ 其它既有不一致（**团队战**才触发，限时赛无影响）：`create_initial_territory`/`broadcast_manor_cells` 用
+  `TEAM_COLORS[manor_index]`（坑位号），而实时画地 `send_manor_fill` 用 `self.color`(=`TEAM_COLORS[team]`)。
+  → 修法候选：统一颜色取 `TEAM_COLORS[SLOT_TEAM[oid]]`；**重生换旗时把"旧旗销毁"广播给所有人**；
+  或入局后延迟一次全量 resync。验证：双端同屏比对"同一格"的 `#17 +17` 与 manor id（field 日志已打印收发）。
+
 
 - [ ] **轨迹线同步**（迟到者/重连者看不到"别人正在画的线"）：逆向发现 `#1` 的 manor 条目本来就带"线段"
   （`CPlayerClient::SetCurLine@0x394EDC` 唯一调用点 `0x389318` 在 `#1` handler 的条目循环里，
