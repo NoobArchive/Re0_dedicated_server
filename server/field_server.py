@@ -802,8 +802,9 @@ def create_initial_territory(manor_index: int, oid: int, center, half: "int | No
         for _s in list(SESSIONS.values()):
             if not _s.finished and (_s.joined or _s is extra_recipient):
                 _s.send_field(_msg)
-    log.info("create_initial_territory manor=%d(id=%d) oid=%d at (%d,%d) side=%d broadcast=%s",
-             manor_index, _mid, oid, spot[0], spot[1], side, broadcast)
+    log.info("create_initial_territory manor=%d(id=%d) oid=%d at (%d,%d) side=%d broadcast=%s color=%d team_color=%d",
+             manor_index, _mid, oid, spot[0], spot[1], side, broadcast,
+             _manor_color(manor_index), TEAM_COLORS[manor_index % len(TEAM_COLORS)])
     return spot
 
 
@@ -2104,6 +2105,9 @@ class FieldSession:
         cells = cells[:MANOR_FILL_MAX]
         msgs = [build_notify_manor_create(self.manor_id, (cx, cy), self.color, side)
                 for (cx, cy, side) in FieldSession._squares_for(cells)]
+        log.info("PROBE #17 FILL oid=%d manor_id=%d self.color=%d _manor_color(idx=%d)=%d cells=%d",
+                 self.object_id, self.manor_id, self.color, self.manor_index,
+                 _manor_color(self.manor_index), len(cells))
         self.outbox.extend(msgs)
         for sess in list(SESSIONS.values()):
             if sess is self or not sess.joined:
@@ -2327,6 +2331,9 @@ class FieldSession:
                 MATCH.ai_seq.pop(oid, None)
                 log.info("conv=%08x slot %d 由占位 AI 顶替为真人", self.conv, oid)
             team = SLOT_TEAM[oid]
+            # ★探针（2026-10-11 用户请求）：对齐"错误初始/新圈领地颜色"用
+            log.info("PROBE JOIN conv=%08x account=%d oid=%d mode=%d manor_index=%d takeover=%s reuse=%s",
+                     self.conv, account, oid, MATCH.mode, team, bool(_takeover), _reuse is not None)
             self.object_id = oid
             self.manor_index = team
             self.color = TEAM_COLORS[team]
