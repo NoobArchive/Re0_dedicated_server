@@ -656,8 +656,11 @@ def _manor_of_oid(oid: int):
     return SLOT_TEAM.get(oid)
 
 
-def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
-    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。
+CLEAR_MANOR_CHUNK = 64      # `#13 ClearManor` 每包格数（≈130B；小包 → 客户端每包活儿小）
+CLEAR_MANOR_MAX = 2048      # 单次清除上限（防御：极端大的旗别把客户端打死；超出部分保持幽灵）
+
+
+def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。
 
     ★同时广播 `#13 ClearManor`（re0hook 客户端 handler）：服务端清了 TERRITORY 不代表**客户端**
     也会把格子抹掉 —— IDA 铁证（2026-10-11）：`~CManor` 只清两棵 Rb 树、**从不遍历自身 unit 清格** ⇒
@@ -675,14 +678,18 @@ def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
             cells.append((i % MANOR_W, i // MANOR_W))
             n += 1
     if cells and broadcast:
-        # ★按**格坐标**下发（分块 ≤255 格/包）：不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清必漏。
-        for _k in range(0, len(cells), 255):
-            _msg = build_clear_manor(cells[_k:_k + 255])
-            for _s in list(SESSIONS.values()):
-                if _s.joined and not _s.finished:
-                    _s.send_field(_msg)
-        log.info("-> F2C #13 ClearManor manor=%d cells=%d (chunks=%d)",
-                 manor_index, n, (len(cells) + 254) // 255)
+        # ★按**格坐标**下发（不比较旗 id —— 实测两端旗 id 口径不一致，按 id 清必漏）。
+        # ★★ 节奏（2026-10-11 ANR 复盘）：逐格"清格+重绘"在客户端是**重活**（`RemoveUnit` 里还会
+        #   跑 `OnRemoveUnit` 遍历该格角色列表）。实测把 4050 格（16 包）**同一毫秒**灌进去 →
+        #   客户端网络线程长时间占用 → **ANR**。这里改用现成的 `outbox` 摊发（每轮 24 条），
+        #   并把分块缩到 64 格/包（≈130B），让每包活儿很小；总格数再设上限兜底。
+        cells = cells[:CLEAR_MANOR_MAX]
+        _msgs = [build_clear_manor(cells[_k:_k + CLEAR_MANOR_CHUNK])
+                 for _k in range(0, len(cells), CLEAR_MANOR_CHUNK)]
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished:
+                _s.outbox.extend(_msgs)
+        log.info("-> F2C #13 ClearManor manor=%d cells=%d (msgs=%d, 摊发)", manor_index, n, len(_msgs))
     return n
 
 
