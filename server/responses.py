@@ -806,6 +806,18 @@ def build_line_sync(lines) -> bytes:
     return bytes(b)
 
 
+CLEAR_MANOR_ID = 13        # ★自选 id：原生表 0..30 里 **13 号槽位空**（原生未注册、Lua 也未用）
+
+def build_clear_manor(manor_id: int) -> bytes:
+    """RE0 `#13 ClearManor`：让客户端把**某个旗 id 的所有格子**从场景网格里清掉（治幽灵领地）。
+
+    载荷 `u8 msgID=13, u32 manorID`。客户端 re0hook handler 遍历整张网格，
+    对 `CManorUnit+8`(所属旗) 的 `vtable+12`(旗 id) 等于该值的格子逐个调 `CManor::RemoveUnit`。
+    ⚠️ 必须**早于** `#3(v,0)`（销毁旗）到达，否则旗对象已被释放 → 找不到/踩野指针。
+    """
+    return bytes([CLEAR_MANOR_ID]) + (int(manor_id) & 0xFFFFFFFF).to_bytes(4, "little")
+
+
 def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> bytes:
     """
     `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, float x, float y`。

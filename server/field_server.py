@@ -27,6 +27,7 @@ from .kcp import Kcp
 from .logging_setup import setup_logging
 from .responses import (build_answer_join_room_succeed, build_notify_player_create,
                         build_line_sync, LINE_SYNC_ID,
+                        build_clear_manor,
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
                         build_notify_set_rhythm_value, build_notify_manor_create,
@@ -655,8 +656,14 @@ def _manor_of_oid(oid: int):
     return SLOT_TEAM.get(oid)
 
 
-def clear_manor_cells(manor_index: int) -> int:
-    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。"""
+def clear_manor_cells(manor_index: int, broadcast: bool = True) -> int:
+    """清掉某 manor 在服务端 TERRITORY/OWNER 里的全部格子（死亡=领地消除 / 重生清旧格）。
+
+    ★同时广播 `#13 ClearManor`（re0hook 客户端 handler）：服务端清了 TERRITORY 不代表**客户端**
+    也会把格子抹掉 —— IDA 铁证（2026-10-11）：`~CManor` 只清两棵 Rb 树、**从不遍历自身 unit 清格** ⇒
+    旗销毁后格子永久残留 = **幽灵领地**。所以这里必须显式让客户端清。
+    ⚠️ 必须用**当前的活旗 id**（`manor_id_of`）且在 `manor_live.pop()` **之前**调用 —— 客户端按旗 id 匹配。
+    """
     n = 0
     hi = (manor_index & 0x0F) << 4
     for i in range(len(TERRITORY)):
@@ -665,6 +672,13 @@ def clear_manor_cells(manor_index: int) -> int:
             TERRITORY[i] = 0xFF
             TERRITORY_OWNER[i] = 0xFF
             n += 1
+    if n and broadcast:
+        _mid = manor_id_of(manor_index)
+        _msg = build_clear_manor(_mid)
+        for _s in list(SESSIONS.values()):
+            if _s.joined and not _s.finished:
+                _s.send_field(_msg)
+        log.info("-> F2C #13 ClearManor id=%d (manor=%d cells=%d)", _mid, manor_index, n)
     return n
 
 
