@@ -726,7 +726,7 @@ def broadcast_initial_manor(manor_index: int, spot, half: "int | None" = None, s
         half = TEAM_HALF
     side = 2 * half + 1
     _mid = int(manor_id) if manor_id is not None else (manor_index + 1)
-    _msg = build_notify_manor_create(_mid, spot, TEAM_COLORS[manor_index], side, 0)
+    _msg = build_notify_manor_create(_mid, spot, _manor_color(manor_index), side, 0)
     for _s in list(SESSIONS.values()):
         if _s is not skip and _s.joined and not _s.finished:
             _s.send_field(_msg)
@@ -796,7 +796,7 @@ def create_initial_territory(manor_index: int, oid: int, center, half: "int | No
     # 一条 `#17`：`CManor::Init` 以 (x,y) 为中心填 size/16 格见方（side=5 → 5×5）；
     # valuation 填 0（+13，见 responses.build_notify_manor_create 的 IDA 复核注释）。
     if broadcast:
-        _msg = build_notify_manor_create(_mid, spot, TEAM_COLORS[manor_index], side, 0)
+        _msg = build_notify_manor_create(_mid, spot, _manor_color(manor_index), side, 0)
         for _s in list(SESSIONS.values()):
             if not _s.finished and (_s.joined or _s is extra_recipient):
                 _s.send_field(_msg)
@@ -835,7 +835,7 @@ def broadcast_manor_cells(manor_index: int, skip=None, manor_id: "int | None" = 
     if not cells:
         return 0
     _mid = int(manor_id) if manor_id is not None else (manor_index + 1)
-    msgs = [build_notify_manor_create(_mid, (cx, cy), TEAM_COLORS[manor_index], side, 0)
+    msgs = [build_notify_manor_create(_mid, (cx, cy), _manor_color(manor_index), side, 0)
             for (cx, cy, side) in FieldSession._squares_for(cells)]
     for _s in list(SESSIONS.values()):
         if only is not None:
@@ -2372,7 +2372,12 @@ class FieldSession:
                         create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2],
                                                  manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
-            grid, _migrated = build_join_grid(self.manor_index)   # ★本机自己的旗也剔除（改走 #17，颜色才正确）
+            # ★(a) 2026-10-11「孪生旗」治本之一：**不再剔除自己的格、也不再为自己补发 #17**。
+            #   `#1` 的 entries 本来就带 `manor_id_of(idx)` ⇒ 网格 nibble ↔ entry id 已自洽；
+            #   旧的"剔格 + `broadcast_manor_cells(only=self)` 补发"被怀疑是"同一 id 两面旗对象"
+            #   （实测 `sameid=56`：重连后领地不可用/线色≠地色）的来源之一。
+            grid = bytes(TERRITORY)
+            _migrated = {}
             manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
