@@ -770,6 +770,42 @@ def build_notify_set_rhythm_value(object_id: int, value: int) -> bytes:
     return bytes([7, object_id & 0x3F, value & 0xFF, 0])
 
 
+# ---------------- Field：RE0 自定义 #24 LineSync（轨迹线同步，2026-10-11） ----------------
+
+LINE_SYNC_ID = 24          # ★自选 id：原生表 0..30 里 **24 号槽位空**（原生未注册、Lua 也未用）→ 只填槽、不动容量
+
+def build_line_sync(lines) -> bytes:
+    """RE0 `#24 LineSync`：把**各玩家当前在手**的轨迹线一次性下发给**入局/重连者本人**。
+
+    载荷（客户端 re0hook 的 C handler 解析；见 `Re0_dedicated_client/re0hook/re0hook.c`）：
+    ```
+    u8  msgID = 24
+    u8  nLines
+    nLines × {
+        u8  objectID          // 玩家（真人）对象ID
+        u8  nCells            // 该玩家轨迹格数（1..255；**建议 >= 2**，见下）
+        nCells × (u8 x, u8 y) // 轨迹格（0..119），**按行走顺序**
+    }
+    ```
+    ⚠️ 为什么必须 ≥2 格：客户端重建线时首格走 `CManor::CreateLineFromCrossPos(manor, player, peer, unit)`
+    →`CManorLine::AddUnit(unit, peer)`；**peer 为 NULL 且线为空**时 `CManorNode::GetLast()` 返回 NULL →
+    `*(WORD*)(NULL+14)` 读 0x0E 崩溃。故服务端**对首格给出第二格作 peer**（等价于 `#1` 的 `startDir`
+    指向线内下一格）。1 格的轨迹直接跳过（客户端那条线会在再走一格后自然出现）。
+    ⚠️ 客户端只在"该玩家已存在（`#2` 已建）+ 其 `+292` 已绑旗"时才能建线 → 本消息必须在 `#2`/`#11` 之后发。
+    """
+    b = bytearray([LINE_SYNC_ID & 0xFF])
+    lines = list(lines or ())
+    b.append(len(lines) & 0xFF)
+    for _oid, _cells in lines:
+        _cs = list(_cells)
+        n = min(len(_cs), 255)
+        b.append(int(_oid) & 0xFF)
+        b.append(n)
+        for (x, y) in _cs[:n]:
+            b += bytes([int(x) & 0xFF, int(y) & 0xFF])
+    return bytes(b)
+
+
 def build_item_entry(item_id: int, x: int, y: int, ctx: bytes | None = None) -> bytes:
     """
     `AnswerJoinRoomSucceed` 道具段条目：`u16 id, 0x18(24B) SItemContext, float x, float y`。

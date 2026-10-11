@@ -803,4 +803,26 @@ assert _e45b[4] == fs._manor_color(0) and _e45b[11] == fs._manor_color(1), _e45b
 fs.MATCH.manor_live.clear()
 print("case45 OK  (#1 条目 manorID = 活旗 id(manor_id_of)，修幽灵旗)")
 
+# ---------------------------------------------------------------------------
+# case 46: re0hook `#24 LineSync` —— 载荷格式 + 服务端收集口径（2026-10-11）
+#   载荷：[24][u8 nLines] + 每线 [u8 oid][u8 nCells][nCells×(u8 x,u8 y)]
+#   收集：只收**在场真人**、`trail >= 2`（1 格无法安全建线：客户端首格必须带 peer）
+clean()
+fs.territory_reset()
+from ..responses import build_line_sync as _bls
+_s1 = FakeSess(1, 0)
+_s1.joined = True
+fs.MATCH.reals[1] = _s1
+_s1.trail = [(3, 4), (4, 4), (5, 4)]
+_s_lines = fs.collect_line_sync()
+assert _s_lines == [(1, [(3, 4), (4, 4), (5, 4)])], _s_lines
+_p46 = _bls(_s_lines)
+assert _p46[0] == 24 and _p46[1] == 1, _p46.hex()
+assert _p46[2] == 1 and _p46[3] == 3, _p46.hex()            # oid=1, nCells=3
+assert _p46[4:10] == bytes([3, 4, 4, 4, 5, 4]), _p46.hex()  # 按行走顺序摊平
+_s1.trail = [(9, 9)]
+assert fs.collect_line_sync() == [], fs.collect_line_sync() # 1 格 → 跳过
+fs.MATCH.reals.clear()
+print("case46 OK  (#24 LineSync: payload + collect(real/>=2cells/budget))")
+
 print("ALL OK")

@@ -26,6 +26,7 @@ from pathlib import Path
 from .kcp import Kcp
 from .logging_setup import setup_logging
 from .responses import (build_answer_join_room_succeed, build_notify_player_create,
+                        build_line_sync, LINE_SYNC_ID,
                         build_notify_observed_player, build_notify_player_data,
                         build_notify_sys_score, build_notify_create_golds,
                         build_notify_set_rhythm_value, build_notify_manor_create,
@@ -826,6 +827,38 @@ def broadcast_manor_cells(manor_index: int, skip=None, manor_id: "int | None" = 
 def manor_id_of(manor_index: int) -> int:
     """manor 索引 → 当前**客户端 manorID**（未建旗时 = `索引+1` 基 id）。"""
     return MATCH.manor_live.get(manor_index, manor_index + 1)
+
+
+# ---------------- 轨迹线同步（re0hook `#24 LineSync`；2026-10-11） ----------------
+LINE_SYNC_MAX_CELLS = 240      # 单条线最多下发格数（超出取**最近**的 N 格）
+LINE_SYNC_MAX_BYTES = 900      # 整包预算（shell 帧上限 1023B，留余量）
+
+
+def collect_line_sync(max_bytes: int = LINE_SYNC_MAX_BYTES):
+    """收集**在场真人当前在手**的轨迹（`sess.trail`）→ `[(oid, cells), ...]`，供 `#24` 下发。
+
+    背景（IDA 2026-10-11）：客户端的"线"是 `CManorLine`（挂 `player+360`），**只在 `#1` 的线记录段
+    与自身移动时维护**；`#1` 的线记录要求玩家对象已存在（`#2` 之后才成立），故改由 re0hook 侧
+    接收独立 `#24` 并在 `#2`/`#11` 之后重建。服务端这里只负责"把线格按行走顺序摊平"。
+    `cells` 顺序 = 从离旗端到当前端（即 `sess.trail` 追加顺序）✓。
+    """
+    out = []
+    used = 2                                       # [msgID][nLines]
+    for _o, _s in sorted(MATCH.reals.items()):
+        if _s is None or not getattr(_s, "joined", False) or getattr(_s, "finished", False):
+            continue
+        _cells = list(getattr(_s, "trail", None) or ())
+        if len(_cells) < 2:                        # 1 格无法安全建线（首格必须带 peer）
+            continue
+        _cells = _cells[-LINE_SYNC_MAX_CELLS:]
+        _n = min(len(_cells), 255)
+        _need = 2 + 2 * _n
+        if used + _need > max_bytes:
+            log.info("line_sync: 预算不足，跳过 oid=%d cells=%d（本包已用 %dB）", _o, _n, used)
+            continue
+        used += _need
+        out.append((_o, _cells[:_n]))
+    return out
 
 
 def alloc_manor_id(manor_index: int) -> int:
@@ -2458,6 +2491,13 @@ class FieldSession:
             self.join_ms = now_ms()
             self.joined = True
             self._join_ms = now_ms()          # ★入局时刻（`@ENEMYOUT` 1s 静默窗用；2026-10-11）
+            # ★轨迹线同步（re0hook `#24 LineSync`，2026-10-11）：把**其他真人当前在手**的线格发**本人**重建。
+            #   必须在 `#2`（建玩家）/`#11`（SetDirector）之后——re0hook handler 靠 `GetCharacterByID` 取人、
+            #   读 `player+292` 取旗；两者缺一都会跳过该条线（不会崩）。
+            _lines = collect_line_sync()
+            if _lines:
+                self.send_field(build_line_sync(_lines))
+                log.info("-> F2C #24 LineSync lines=%s", [(_o, len(_c)) for _o, _c in _lines])
             self.broadcast_score()
             log.info("-> F2C #1 AnswerJoinRoomSucceed (%d B) + #2 self/others/AI + #11 PlayerData(equip=%d) reals=%s",
                      len(succeed), equip, sorted(MATCH.reals))
