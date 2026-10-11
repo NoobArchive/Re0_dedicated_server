@@ -145,17 +145,25 @@ def ratio_by_count(combo: int) -> int:
 
 
 def build_manor_entries():
-    """`AnswerJoinRoom` 的 manor 条目段：每坑 7 字节 `[u32 manorID][u8 color][u8 playerCount][u8 lineCount]`。
+    """`#1` 的 manor 条目段（客户端 `0x389142` 解析，共 manor_count 条；**每条固定 7 字节**）。
 
-    ⚠️ 领地格不再预建（2026-10-10 用户口径：入局才建）→ `#1` 的 grid 快照直接用 `MATCH.territory`；
-    条目仍为**全部坑位**列出（manorID=idx+1 与玩家 `team_id` 一一对应）。
+    ★客户端**真实**布局（反汇编 + IDA 复核，2026-10-10/11）：
+      `[u16 objectID][u8 方向掩码][u8 b][u8 hasLine][u16 nCells]` + `nCells × (u8 x,u8 y,u8 val)`；
+      处理：`GetPlayerByObjectID(0x3365C4)` → 首格 `CreateManorLine(0x33DEC4)` → 其余格 `line->vt[+0x14]` →
+      收尾 `hasLine != 0` 时 `CPlayerClient::SetCurLine(player, 线)`（`0x394EDC`）。
+      ⇒ **`nCells=0` + `hasLine!=0` = `SetCurLine(player, NULL)`（把该玩家的"当前线"置空）**。
+
+    ⚠️⚠️ **旧实现把 `TEAM_COLORS[idx]`（非 0）填在第 4 字节**（客户端读作 **hasLine**）→ **每次入局/重连都被清线**：
+      用户 2026-10-11 实测"断线重连后画不出新轨迹线（另一方也偶发无法创建新线）"。**此处改为 0**（不触发 SetCurLine）。
+    ⚠️ 第 2 字节是**方向掩码**（`nCells==1` 时客户端在 `0x3891AA` 找其置位 → 填 0 会**死循环 ANR**）；
+      本实现无格子 → 不进入该分支，仍填 2（"右"）保险。
+    ⚠️ 整条 `#1` payload 必须 **≤1023B**（shell 帧 `sizeHi≤3`）→ 本函数**保持每条 7 字节**（不追加线格）。
     """
     entries = bytearray()
     for idx, _ in enumerate(TEAM_SPAWNS):
-        entries += (idx + 1).to_bytes(4, "little")   # manorID
-        entries += bytes([TEAM_COLORS[idx]])          # color
-        entries += bytes([0])                         # playerCount
-        entries += bytes([0])                         # lineCount
+        entries += (idx + 1).to_bytes(4, "little")   # objectID(低 16) + 方向掩码/b（高 16 位 = 0）
+        entries += bytes([0])                         # ★hasLine=0（修"入局/重连触发 SetCurLine(NULL) 清线"）
+        entries += bytes([0, 0])                      # nCells u16 = 0
     return bytes(entries)
 
 

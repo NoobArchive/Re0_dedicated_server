@@ -769,4 +769,18 @@ _mode_p.write_text(_j2.dumps({"mode": 0, "ts": fs.epoch_ms()}), "utf-8")
 fs._apply_mode(fs.MODE_TEAM)
 print("case42 OK  (规则B仅唯一真人生效: 1真人→胜 / 2真人→作废不结算)")
 
+# case 44: `#1` manor 条目 **hasLine 必须为 0**（修"入局/重连清线"；2026-10-11）
+#   客户端第 4 字节读作 hasLine：非 0 且 nCells=0 → `SetCurLine(player, NULL)` 把玩家"当前线"置空
+#   → 现象"断线重连后画不出新轨迹线"。旧实现填的是 TEAM_COLORS[idx]（非 0）→ 本用例是回归保护。
+fs._apply_mode(fs.MODE_LIMIT)
+_e44 = fs.build_manor_entries()
+assert len(_e44) == 7 * len(fs.TEAM_SPAWNS), len(_e44)
+for _i44 in range(len(fs.TEAM_SPAWNS)):
+    _b44 = _e44[_i44 * 7:(_i44 + 1) * 7]
+    assert int.from_bytes(_b44[0:2], "little") == _i44 + 1, _b44.hex()
+    assert _b44[2] != 0, "方向掩码不得为 0（否则 nCells==1 时客户端死循环）"
+    assert _b44[4] == 0, ("hasLine 必须为 0，否则入局/重连会清线", _b44.hex())
+    assert int.from_bytes(_b44[5:7], "little") == 0, _b44.hex()
+print("case44 OK  (#1 manor 条目: hasLine=0(不清线) / 方向非0 / 每条恒 7B)")
+
 print("ALL OK")
