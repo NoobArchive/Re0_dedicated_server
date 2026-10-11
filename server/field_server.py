@@ -2381,12 +2381,11 @@ class FieldSession:
                         create_initial_territory(_t2, _o2, TEAM_SPAWNS[_t2],
                                                  manor_id=alloc_manor_id(_t2))
                         split_team_manor_owners(_t2)
-            # ★(a) 2026-10-11「孪生旗」治本之一：**不再剔除自己的格、也不再为自己补发 #17**。
-            #   `#1` 的 entries 本来就带 `manor_id_of(idx)` ⇒ 网格 nibble ↔ entry id 已自洽；
-            #   旧的"剔格 + `broadcast_manor_cells(only=self)` 补发"被怀疑是"同一 id 两面旗对象"
-            #   （实测 `sameid=56`：重连后领地不可用/线色≠地色）的来源之一。
-            grid = bytes(TERRITORY)
-            _migrated = {}
+            # ★(a) 回退（2026-10-11 18:40）：`#17` 的"设色"对**本机自己的旗**是**必要**的 ——
+            #   用户实测"本地玩家看自己初始领地颜色错、房主看正常、重生才恢复" = 本机少了这次设色；
+            #   而"孪生旗/残留格"已由**客户端 `GetManor(id)` 活旗判定 + `#13`/`#24` 清理**覆盖 ⇒
+            #   不必再靠"剔自己的格"。恢复"剔格 + `#17` 补发"（补发的色已与 `#1` 条目同源 `_manor_color`）。
+            grid, _migrated = build_join_grid(self.manor_index)
             manor_entries = build_manor_entries()
             # ★倒计时口径（2026-10-08）：`+10` = 剩余时间（GetTimeRemain）。用 **Match 级开始时间**算"剩余"，
             #   否则后加入者会拿到满 300s → 两个客户端的倒计时不同步（旧问题）。
