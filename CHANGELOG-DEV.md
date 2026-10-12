@@ -1,11 +1,31 @@
-# Changelog / TODO
+# Dev Changelog - Re0Server
 
 粉刷匠大作战 1.3.3 本地私服（World / version / Field）开发记录。
 （逆向依据见 `../docs/*.md`；提交哈希为当前 `main` 上的短哈希）
 
+> 自 261008，原 `CHANGELOG-DEV.md` 中的 todo 内容迁移到独立的 `TODO.md`
+>
+> 该日期之前的旧文档可能仍会提示你在 `CHANGELOG.md` 里记录 todo，现在请在新文件中记录，谢谢。
+
+
+
+> 自 261012，原 `CHANGELOG.md` 改为 `CHANGELOG-DEV.md`
+>
+> 在该日期之前的旧文档所指 `CHANGELOG.md` 通常为**改名后的** `CHANGELOG-DEV.md` （本文档）
+>
+> 新 `CHANGELOG.md` 将用于目标里程碑呈现更新记录，布局与 CHANGELOG 类似，但不包含实现目标时使用的相关深入细节。通常在真的完成大事时考虑更新。
+>
+> 自此，在改名后的 `CHANGELOG-DEV.md` 您的代码提交详细变动与原因如今可以在这里敞开写啦。
+
+
+
 > 约定：最新更改在最上面并标注日期；本次建 changelog 之前的改动统一放在最后
+>
 > `## 先前做出的更改` 下，除给老 TODO 标状态外不再改动；老 TODO 完成时在其后补提交哈希。
+>
 > 请在每次更改注明更改哈希，“我突然意识到我不可能预知提交哈希”，过去合并交的方式是错误的。
+
+
 
 ## 2026-10-11（14:00）— ★轨迹线同步首版（re0hook `#24 LineSync`）+ 真机验证 + 根因复盘（`363837b` / `cf19915`；客户端 `78d31bc`）
 
