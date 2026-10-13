@@ -6,6 +6,22 @@
 
 ---
 
+## 2026-10-13
+
+- [ ] 断线重连 Field 重新补发当前角色场内经验等级
+- [ ] 当前打包流程日志报错诊断
+  当前打包后的 .r 的确可以继续加载，但为什么日志中抱怨了一下
+  优先级较低，以后深做 version 或者打包流程炸了再回头看
+```
+2026-10-13_13:34:58-      2678 CFileReader::CheckLocalBuffer: read error size!!!
+2026-10-13_13:34:58-      2706 CFileReader::CheckLocalBuffer(save)( error size, 0xd542e550 )http://10.0.2.2:18080/data/misc/ShellClientLua/gamemain/b94260d63ad6a8ad5d4e2d16368af84a.z OrgSize:64952, CurSize:66213
+2026-10-13_13:34:58-      2706 CFileReader::CheckLocalBuffer: read error size!!!
+2026-10-13_13:34:58-      2740 CFileReader::CheckLocalBuffer(save)( error size, 0xd542e5a0 )http://10.0.2.2:18080/data/misc/ShellClientLua/scene/16dd14d9cabad62744c59a38c6f14db4.z OrgSize:7465, CurSize:7565
+2026-10-13_13:34:58-      2741 CFileReader::CheckLocalBuffer: read error size!!!
+2026-10-13_13:34:58-      2771 CFileReader::CheckLocalBuffer(save)( error size, 0xd542e0f0 )http://10.0.2.2:18080/data/misc/ShellClientLua/character/66275db317eee2ef3451f5e885c15703.z OrgSize:8541, CurSize:8894
+2026-10-13_13:34:58-      2894 [MCP] CPlayerClientLua.lua loaded
+```
+
 ## 2026-10-10（四测反馈，待处理）
 
 - [ ] **特殊房间类型（7/8/9/10/13）—— 将来待办**（用户口径 2026-10-11）：
