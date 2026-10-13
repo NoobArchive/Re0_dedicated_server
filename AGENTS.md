@@ -2,6 +2,8 @@
 
 This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) working in this repository.
 
+不再完全是 stub，但仍然在继续编辑中
+
 ## Project Overview
 
 逆向已停运手游《粉刷匠大作战》v1.3.3 网络协议，重实现服务端（World/版本服/Field）
@@ -10,19 +12,39 @@ This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) w
 
 ## Key Conventions
 
-阅读完本文档后请详细阅读 CONTRIBUTING.md。很抱歉 AGENTS.md 暂时是 stub，稍后处理。
+阅读完本文档后请详细阅读 CONTRIBUTING.md。
+
+### Git
+
+Agent Git 提交身份: re0-dev <me@mizukoud.icu>
+
+请不要直接在相应仓库 Git 配置文件中写死提交身份，会导致同环境人类开发者自行提交的提交身份被篡改。
+
+代码提交和文档提交分开，我过去的疏忽导致错误地让 Agent 合并提交了（文档此时不可能记录提交哈希）
 
 ### Test before run
 
 在进行代码更改后运行新更改前，请完成冒烟测试(/server/selftest )，相关测试代码请您自己编写
 
+## MCPs
+
+当前有以下 MCP 可用，如果某个 MCP 坏掉了请提醒用户
+
+如果你找不到用户指定的相关文件，请重读 CONTRIBUTING.md，不要手动去尝试研究解包流程。
+
+- Everything search - OpenCode 全局
+- MT 管理器 MCP (需 ADB 转发，可能偶尔 OpenCode 无法连接，此时使用 JSON-RPC)
+- IDA MCP (设备带有 HCLI 和 IDA Pro)
+
 ## Useful files
 
-### `"D:\粉刷匠大作战\2608新的逆向计划！\_agent-sandbox\gx_dump"` - 配置文件和 Lua 代码
+CONTRIBUTING.md 中有提及，深入到各模块的有用文件请见相应文档
 
-待补充，过去没有完整记录，很抱歉。
+### `"D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\ResDump"` - 游戏资源解包，包含配置文件和 Lua 代码
 
-- /config/scene_list.xml - Field 游戏模式场景配置
+> 曾经使用 `\_agent-sandbox\gx_dump`，新文件夹由原路径复制得来
+
+原版游戏资源文件有用文件登记见该目录 readme.md
 
 ## Research docs
 
