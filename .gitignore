@@ -4,3 +4,4 @@ logs/
 *.pyc
 *.pyo
 *.pyd
+/re0server.toml

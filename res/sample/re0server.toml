@@ -1,0 +1,168 @@
+# Mon Aug 31 16:21:22 GMT+08:00 2026
+# re0server.toml - Re0 Server configuration file
+# fsj.mqgamer.com/re0
+
+# 配置顺序： 命令行参数 > 环境变量 > 特定配置 > 全局配置
+
+[general]
+# 全局配置，优先级次于特定服务端下配置项
+
+# 日志输出等级 缺省 = "INFO"
+#
+# FATAL: 仅显示致命错误，运行时错误等可能完全忽视以下设置
+# ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
+# WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
+# INFO: 常规日志输出
+# DEBUG: 问题诊断使用的更多探针日志
+#
+# 截至 261011-2132，当前没有明确划分日志等级
+logLevel = "INFO"
+# 日志存储行为 缺省 = true
+# 
+# true = 默认
+# false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
+logSave = true
+# 日志存储位置 缺省 = ""
+#
+# 空 = 默认
+logDir = ""
+
+serverHost = "0.0.0.0"
+
+
+[version]
+# 日志输出等级 缺省 = "INFO"
+#
+# FATAL: 仅显示致命错误，运行时错误等可能完全忽视以下设置
+# ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
+# WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
+# INFO: 常规日志输出
+# DEBUG: 问题诊断使用的更多探针日志
+#
+# 截至 261011-2132，当前没有明确划分日志等级
+logLevel = "INFO"
+# 日志存储行为 缺省 = true
+# 
+# true = 默认
+# false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
+logSave = true
+# 日志存储位置 缺省 = ""
+#
+# 空 = 默认
+logDir = ""
+# 指定日志文件存储位置 缺省 = ""
+#
+# 空 = 默认
+logFile = ""
+
+# STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
+serverHost = "0.0.0.0"
+serverPort = 18080
+
+publicHost = "10.0.2.2"
+# 版本配置方式 缺省 = "inf"
+#
+# inf = 臆想风格，根据指定 version.inf 获取版本号在线资源目录和 ServerList 路径
+# manual = 在该配置文件中指定
+# 
+# STUB: 当前尚未实现 version.inf 读取，仍请继续使用 manual 方式
+mode = "manual"
+# version.inf 位置 缺省 = ""
+#
+# 指定 URL，可以是本地配置文件和网络文件
+# 仅在 mode = "inf" 时有效。
+# 文件获取失败时使用 version.manual 配置。
+# 
+# STUB: 当前尚未实现 version.inf 读取，仍请继续使用 manual 方式
+infPath = "http://res.fsj.mqgamer.com/fenshuajiang/v.inf"
+
+    [version.manual]
+    # HACKHACK 261017 zhuWin: worldID 作用不明，当前就这么填了 
+    worldID = 9
+    # 缺省 = ""
+    # 指定为空时按 [world] 下 serverHost
+    worldIP = "10.0.2.2"
+    # 缺省 = ""
+    # 指定为空时按 [world] 下 serverPort
+    worldPort = "15062"
+    worldOpen = true
+    worldDesc = "服务器正在维护中，给大家带来的不便，敬请谅解～同时欢迎大家加入#R《粉刷匠大作战》官方Q群：683626467#n了解第一手游戏资讯，更有福利不断放送中~"
+        [version.manual.Data]
+        Version = "1.3.3.4.7"
+        URL = "http://10.0.2.2:18080/data/"
+        [version.manual.ServerList]
+        URL = "http://10.0.2.2:18080/fsj_serverlist.txt"
+        [version.manual.UpdateInfo]
+        URL = "http://mizukoud.icu/fenshuajiang/updateinfo.txt"
+
+[world]
+# 日志输出等级 缺省 = "INFO"
+#
+# FATAL: 仅显示致命错误，运行时错误等可能完全忽视以下设置
+# ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
+# WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
+# INFO: 常规日志输出
+# DEBUG: 问题诊断使用的更多探针日志
+#
+# 截至 261011-2132，当前没有明确划分日志等级
+logLevel = "INFO"
+# 日志存储行为 缺省 = true
+# 
+# true = 默认
+# false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
+logSave = true
+# 日志存储位置 缺省 = ""
+#
+# 空 = 默认
+logDir = ""
+# 指定日志文件存储位置 缺省 = ""
+#
+# 空 = 默认
+logFile = ""
+
+# STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
+serverHost = "0.0.0.0"
+serverPort = 15062
+
+    [world.social]
+    [world.fieldLaunch]
+    # HACKHACK 261017 zhuWin: 待调研应该是什么形式，当前只是把先前的传参迁移到这里了
+    # fieldIP -> --field-host 参数
+    fieldIP = "10.0.2.2"
+    fieldPort = 15063
+    fieldKey = "0000000000000001"
+
+[field]
+# 日志输出等级 缺省 = "INFO"
+#
+# FATAL: 仅显示致命错误，运行时错误等可能完全忽视以下设置
+# ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
+# WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
+# INFO: 常规日志输出
+# DEBUG: 问题诊断使用的更多探针日志
+#
+# 截至 261011-2132，当前没有明确划分日志等级
+logLevel = "INFO"
+# 日志存储行为 缺省 = true
+# 
+# true = 默认
+# false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
+logSave = true
+# 日志存储位置 缺省 = ""
+#
+# 空 = 默认
+logDir = ""
+# 指定日志文件存储位置 缺省 = ""
+#
+# 空 = 默认
+logFile = ""
+
+# STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
+serverHost = "0.0.0.0"
+serverPort = 15062
+
+defaultMode = "limited"
+    [field.limited]
+    [field.team]
+        [field.team.debug]
+        teamSplit = false
