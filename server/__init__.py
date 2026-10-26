@@ -1,1 +1,5 @@
-"""粉刷匠大作战 Re0 服务端骨架。"""
+# 
+# Re0 Server
+# 
+# Author: zhuWin <zhuwin666@gmail.com>
+# 

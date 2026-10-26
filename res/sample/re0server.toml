@@ -123,14 +123,38 @@ logFile = ""
 # STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
 serverPort = 15062
+    [world.notice]
+    enableDeclaration = true
+    enablePeriodicNotice = true
+    enableRankNotice = true
+    enableRaceNotice = true
+    # 单位： ms
+    periodicNoticefreq = 120000
+    periodicNotices = [
+    "近期游戏内有不法分子发布虚假广告，请各位玩家#R不要轻易详细虚假信息，谨防受骗！如果您看到此类信息请及时加入#R官方群：374085039向我们进行举报。感谢大家的支持~",
+    "关注\"粉刷匠大作战\"官方微信公众号，领取音符、钻石、皮肤碎片等福利~!",
+    "ReZERO 服务器正在内测，问题反馈请前往 https://github.com/NoobArchive/Re0_dedicated_server/issues 或前往\"粉刷匠大作战 | 安装包存档\" QQ群 138251736。感谢大家的支持~"
+    ]
 
     [world.social]
-    [world.fieldLaunch]
+    enableAvatarUpdate = true
+    
+
+    [world.fieldManage]
     # HACKHACK 261017 zhuWin: 待调研应该是什么形式，当前只是把先前的传参迁移到这里了
     # fieldIP -> --field-host 参数
     fieldIP = "10.0.2.2"
     fieldPort = 15063
     fieldKey = "0000000000000001"
+
+    # fieldPreStartNumbers = 1
+    # fieldMaxNumbers = 5
+
+    # 宏大的理想：专用 FieldManager Server 实现 Field 分布运行
+    # enableRemoteFieldManage = false
+    # remoteFieldManagerIP = ["example.com", "example.org"]
+    # remoteFieldManagerPort = ["15060", "15060"]
+
 
 [field]
 # 日志输出等级 缺省 = "INFO"

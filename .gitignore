@@ -1,4 +1,4 @@
-saves/
+/saves/
 __pycache__/
 logs/
 *.pyc
