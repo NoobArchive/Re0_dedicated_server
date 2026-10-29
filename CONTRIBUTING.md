@@ -31,6 +31,14 @@
 
 > 很显然，MT MCP 默认使用 /storage/emulated/0/MT2/mcp/ 作为 home，有的 Agent 配置好 MT MCP 便直接在 home 里放安装包，把上面的明确位置忘掉了
 
+### 游戏功能研究
+
+曾经做过该游戏项目相关的研究，文章大体时对的，实现某些功能时可以参考
+
+- [技术概览](https://blog.mizukoud.icu/games/rp/technical-overview/) - 现行技能系统等
+- [官方尚未实装的功能](https://blog.mizukoud.icu/games/rp/not-implemented/) - World 部分选项
+- "D:\粉刷匠大作战\被动.xlsx" - 技能概览
+
 ## 代码指南
 
  - HACK 代码：实现不完全正确但当前开发测试阶段中必须使用的妥协代码应明确注释标注 HACKHACK yyMMddHHmm <提交者名称> hack原因，最佳实现方式

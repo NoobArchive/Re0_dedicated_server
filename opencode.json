@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "ida": {
+        "type": "local",
+        "command": [
+          "uvx",
+          "--exclude-newer=1s",
+          "ida-mcp",
+          "stdio"
+        ]
+      },
+      "mt": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8787/mcp",
+        "oauth": false
+      }
+    }
+  }
+}

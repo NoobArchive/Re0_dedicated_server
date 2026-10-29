@@ -57,10 +57,10 @@ logDir = ''
 # 空 = 默认
 logFile = ''
 
-# STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
 serverPort = 18080
 
+# 对外：publicHost:serverPort
 publicHost = "10.0.2.2"
 # 版本配置方式 缺省 = "inf"
 #
@@ -141,6 +141,14 @@ serverPort = 15062
 
     [world.social]
     enableAvatarUpload = true
+
+    [world.share]
+    shareConfigFile = 'saves/verroot/channel_share.lua'
+
+    [world.shop]
+    enableRecharge = true
+    enable1stRecharge = true
+    enableSpecialOffer = true
 
 
     [world.fieldManage]
