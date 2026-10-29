@@ -10,7 +10,7 @@
 
 - `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\Re0_dedicated_server` -（当前目录）
 - `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\Re0_dedicated_client` - 客户端: re0hook Hook 和 Lua 更改
-- `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\docs` - 文档仓库，含难点专题 additional-research
+- `D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\Re0_dedicated\docs` - 文档仓库，含难点专题 additional-research，部分文档更新可能不及时，以近期更改为准
 
 ### 开发用重要路径
 
@@ -70,6 +70,6 @@ MT MCP 需 adb forward 8787 端口，http://127.0.0.1:8787/mcp
 
 ### 客户端日志
 
- `/storage/emulated/0/Android/data/com.shandagames.bop(.bilibili)/files/log/202610/` - 最后修改时间
+ `/storage/emulated/0/Android/data/com.shandagames.bop(.bilibili)/files/log/YYYYMM/` - 如果今天处于2026年10月则为 202610目录，读取最后修改时间
  `/data/tombstones/` - Native 崩溃，最后修改时间
 

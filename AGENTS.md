@@ -6,7 +6,9 @@ This file provides context for AI coding agents (GitHub Copilot, Claude, etc.) w
 
 ## Project Overview
 
-逆向已停运手游《粉刷匠大作战》v1.3.3 网络协议，重实现服务端（World/版本服/Field）
+逆向来自已倒闭厂家的已停运手游《粉刷匠大作战》v1.3.3 网络协议，重实现服务端（World/版本服/Field）
+
+穷尽一切无法联系原始开发者，故进行逆向工程。
 
 当前仓库 AI slop 含量爆棚，如果您认为某一模块写的很烂或很乱，不是你的问题，是多轮开发未重构导致的。
 
@@ -32,7 +34,7 @@ Agent Git 提交身份: re0-dev <me@mizukoud.icu>
 
 如果你找不到用户指定的相关文件，请重读 CONTRIBUTING.md，不要手动去尝试研究解包流程。
 
-- Everything search - OpenCode 全局
+- Everything search - OpenCode（或其他 harness） 全局
 - MT 管理器 MCP (需 ADB 转发，可能偶尔 OpenCode 无法连接，此时使用 JSON-RPC)
 - IDA MCP (设备带有 HCLI 和 IDA Pro)
 

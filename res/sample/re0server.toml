@@ -1,4 +1,4 @@
-# Mon Aug 31 16:21:22 GMT+08:00 2026
+# Thu Jan 1 8:00:00 GMT+08:00 1970
 # re0server.toml - Re0 Server configuration file
 # fsj.mqgamer.com/re0
 
@@ -13,19 +13,20 @@
 # ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
 # WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
 # INFO: 常规日志输出
-# DEBUG: 问题诊断使用的更多探针日志
+# DEBUG: 逻辑相关细节输出
+# TRACE: 问题诊断使用的更多探针日志
 #
 # 截至 261011-2132，当前没有明确划分日志等级
-logLevel = "INFO"
+logLevel = "DEBUG"
 # 日志存储行为 缺省 = true
 # 
 # true = 默认
 # false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
 logSave = true
-# 日志存储位置 缺省 = ""
+# 日志存储位置 缺省 = ''
 #
 # 空 = 默认
-logDir = ""
+logDir = ''
 
 serverHost = "0.0.0.0"
 
@@ -37,23 +38,24 @@ serverHost = "0.0.0.0"
 # ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
 # WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
 # INFO: 常规日志输出
-# DEBUG: 问题诊断使用的更多探针日志
+# DEBUG: 逻辑相关细节输出
+# TRACE: 问题诊断使用的更多探针日志
 #
 # 截至 261011-2132，当前没有明确划分日志等级
-logLevel = "INFO"
+logLevel = "DEBUG"
 # 日志存储行为 缺省 = true
 # 
 # true = 默认
 # false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
 logSave = true
-# 日志存储位置 缺省 = ""
+# 日志存储位置 缺省 = ''
 #
 # 空 = 默认
-logDir = ""
-# 指定日志文件存储位置 缺省 = ""
+logDir = ''
+# 指定日志文件存储位置 缺省 = ''
 #
 # 空 = 默认
-logFile = ""
+logFile = ''
 
 # STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
@@ -67,14 +69,14 @@ publicHost = "10.0.2.2"
 # 
 # STUB: 当前尚未实现 version.inf 读取，仍请继续使用 manual 方式
 mode = "manual"
-# version.inf 位置 缺省 = ""
+# version.inf 位置 缺省 = ''
 #
 # 指定 URL，可以是本地配置文件和网络文件
 # 仅在 mode = "inf" 时有效。
 # 文件获取失败时使用 version.manual 配置。
 # 
 # STUB: 当前尚未实现 version.inf 读取，仍请继续使用 manual 方式
-infPath = "http://res.fsj.mqgamer.com/fenshuajiang/v.inf"
+infPath = 'http://res.fsj.mqgamer.com/fenshuajiang/v.inf'
 
     [version.manual]
     # HACKHACK 261017 zhuWin: worldID 作用不明，当前就这么填了 
@@ -89,11 +91,11 @@ infPath = "http://res.fsj.mqgamer.com/fenshuajiang/v.inf"
     worldDesc = "服务器正在维护中，给大家带来的不便，敬请谅解～同时欢迎大家加入#R《粉刷匠大作战》官方Q群：683626467#n了解第一手游戏资讯，更有福利不断放送中~"
         [version.manual.Data]
         Version = "1.3.3.4.7"
-        URL = "http://10.0.2.2:18080/data/"
+        URL = 'http://10.0.2.2:18080/data/'
         [version.manual.ServerList]
-        URL = "http://10.0.2.2:18080/fsj_serverlist.txt"
+        URL = 'http://10.0.2.2:18080/fsj_serverlist.txt'
         [version.manual.UpdateInfo]
-        URL = "http://mizukoud.icu/fenshuajiang/updateinfo.txt"
+        URL = 'http://mizukoud.icu/fenshuajiang/updateinfo.txt'
 
 [world]
 # 日志输出等级 缺省 = "INFO"
@@ -102,23 +104,24 @@ infPath = "http://res.fsj.mqgamer.com/fenshuajiang/v.inf"
 # ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
 # WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
 # INFO: 常规日志输出
-# DEBUG: 问题诊断使用的更多探针日志
+# DEBUG: 逻辑相关细节输出
+# TRACE: 问题诊断使用的更多探针日志
 #
 # 截至 261011-2132，当前没有明确划分日志等级
-logLevel = "INFO"
+logLevel = "DEBUG"
 # 日志存储行为 缺省 = true
 # 
 # true = 默认
 # false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
 logSave = true
-# 日志存储位置 缺省 = ""
+# 日志存储位置 缺省 = ''
 #
 # 空 = 默认
-logDir = ""
-# 指定日志文件存储位置 缺省 = ""
+logDir = ''
+# 指定日志文件存储位置 缺省 = ''
 #
 # 空 = 默认
-logFile = ""
+logFile = ''
 
 # STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
@@ -129,7 +132,7 @@ serverPort = 15062
     enableRankNotice = true
     enableRaceNotice = true
     # 单位： ms
-    periodicNoticefreq = 120000
+    periodicNoticeFreq = 120000
     periodicNotices = [
     "近期游戏内有不法分子发布虚假广告，请各位玩家#R不要轻易详细虚假信息，谨防受骗！如果您看到此类信息请及时加入#R官方群：374085039向我们进行举报。感谢大家的支持~",
     "关注\"粉刷匠大作战\"官方微信公众号，领取音符、钻石、皮肤碎片等福利~!",
@@ -137,15 +140,15 @@ serverPort = 15062
     ]
 
     [world.social]
-    enableAvatarUpdate = true
-    
+    enableAvatarUpload = true
+
 
     [world.fieldManage]
     # HACKHACK 261017 zhuWin: 待调研应该是什么形式，当前只是把先前的传参迁移到这里了
-    # fieldIP -> --field-host 参数
-    fieldIP = "10.0.2.2"
-    fieldPort = 15063
-    fieldKey = "0000000000000001"
+    # HACKTEMPfieldHost -> --field-host 参数
+    HACKTEMPfieldHost = "10.0.2.2"
+    HACKTEMPfieldPort = 15063
+    HACKTEMPfieldKey = "0000000000000001"
 
     # fieldPreStartNumbers = 1
     # fieldMaxNumbers = 5
@@ -163,28 +166,35 @@ serverPort = 15062
 # ERROR: 仅显示 ERROR 以上级别日志：往往仍然可以继续运行的非致命处理错误
 # WARN: 仅显示 WARN 以上级别日志：服务端未实现或未知的客户端请求等/值得注意的配置问题
 # INFO: 常规日志输出
-# DEBUG: 问题诊断使用的更多探针日志
+# DEBUG: 逻辑相关细节输出
+# TRACE: 问题诊断使用的更多探针日志
 #
 # 截至 261011-2132，当前没有明确划分日志等级
-logLevel = "INFO"
+logLevel = "TRACE"
 # 日志存储行为 缺省 = true
 # 
 # true = 默认
 # false = 静默，不产生日志文件，仍向默认输出流如 stdout 输出日志
 logSave = true
-# 日志存储位置 缺省 = ""
+# 日志存储位置 缺省 = ''
 #
 # 空 = 默认
-logDir = ""
-# 指定日志文件存储位置 缺省 = ""
+logDir = ''
+# 指定日志文件存储位置 缺省 = ''
 #
 # 空 = 默认
-logFile = ""
+logFile = ''
 
 # STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
 serverPort = 15062
 
+sceneListPath = 'D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\ResDump\config\scene_list.xml'
+
+# nRoomType 房间类型 0单机 1服务器单人 2服务器团队  3指引	7私人限时	8私人团战	9限时赛事	10团战赛事	13限时现金赛
+# 两大类型，limited 和 team，limited 默认走 1服务器单人，team默认走 2服务器团队
+# “FFA” 是啥，Agent 为什么这么称呼limited真人限时赛？
+# defaultMode 值可填 limited/team/属于bServer的nRoomType数值
 defaultMode = "limited"
     [field.limited]
     [field.team]

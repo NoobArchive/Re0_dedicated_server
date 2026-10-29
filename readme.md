@@ -18,13 +18,15 @@
 ## 运行
 
 ```bash
-# 版本服（HTTP，客户端版本检查 / serverlist）
+# 版本服（HTTP，客户端版本检查 / serverlist / 网络资源承载）
 python -u -m server.version_server --host 0.0.0.0 --port 18080 --public-host <HOST> --world-host <HOST> --world-port 15062 --data-version 1.3.3.4.7
+
+# 分享服（暂未实施，用途为分享功能计数）
 
 # 世界服（TCP，大厅/存档/队伍/排行榜）
 python -u -m server.world_server --host 0.0.0.0 --port 15062 --field-host <HOST> --field-port 15063 --field-key 0000000000000001
 
-# 实时对战服（UDP + KCP）
+# Field 实时对战服（UDP + KCP）
 python -u -m server.field_server --host 0.0.0.0 --port 15063 --log INFO
 ```
 
