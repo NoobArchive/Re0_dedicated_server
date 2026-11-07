@@ -79,7 +79,15 @@ mode = "manual"
 infPath = 'http://res.fsj.mqgamer.com/fenshuajiang/v.inf'
 
     [version.manual]
-    # HACKHACK 261017 zhuWin: worldID 作用不明，当前就这么填了 
+    # ServerList
+
+    # 爆彩童话似乎采用不同的 serverlist 格式，粉刷匠V3 的格式爆彩不认
+    # 需要调研不同版本或项目的格式情况，
+    # baocai, fsj
+    # 二测 v1.1.7+ 粉刷匠认 v1.3.3 的格式，一测 v1.1.6.x 应该也认
+    # 
+    serverListFormat = "fsj"
+    # HACKHACK 261017 zhuWin: worldID 作用不明，可能是《爆彩童话》时期的选服功能？当前就这么填了 
     worldID = 9
     # 缺省 = ""
     # 指定为空时按 [world] 下 serverHost

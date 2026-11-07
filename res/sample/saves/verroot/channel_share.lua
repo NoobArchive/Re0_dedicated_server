@@ -38,8 +38,8 @@ t["douyu"] = { bOpen = true, szPageUrl = "http://share.fsj.sdo.com/public/index.
 t["m4399"] = { bOpen = true, szPageUrl = "http://share.fsj.sdo.com/public/index.php", bShareLink = true, szImageUrl = "http://share.fsj.sdo.com/public/index/image/ShareImg.jpg", szCreateImageUrl = "http://share.fsj.sdo.com/share_image.php" }
 t["lenovo"] = { bOpen = true, szPageUrl = "http://share.fsj.sdo.com/public/index.php", bShareLink = true, szImageUrl = "http://share.fsj.sdo.com/public/index/image/ShareImg.jpg", szCreateImageUrl = "http://share.fsj.sdo.com/share_image.php" }
 t["vivo"] = { bOpen = false, szPageUrl = "http://share.fsj.sdo.com/public/index.php", bShareLink = true, szImageUrl = "http://share.fsj.sdo.com/public/index/image/ShareImg.jpg", szCreateImageUrl = "http://share.fsj.sdo.com/share_image.php" }
-t["sndare0"] = { bOpen = false, szPageUrl = "http://maimai.sega.jp", bShareLink = true, szImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg", szCreateImageUrl = "http://zw.mb233.net/share_image.php" }
-t["bilibilire0"] = { bOpen = false, szPageUrl = "http://maimai.sega.jp", bShareLink = true, szImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg", szCreateImageUrl = "http://zw.mb233.net/share_image.php" }
+t["sndare0"] = { bOpen = true, szPageUrl = "http://maimai.sega.jp", bShareLink = true, szImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg", szCreateImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg" }
+t["bilibilire0"] = { bOpen = true, szPageUrl = "http://maimai.sega.jp", bShareLink = true, szImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg", szCreateImageUrl = "http://res.fsj.mqgamer.com/avatar.jpg" }
 
 
 
