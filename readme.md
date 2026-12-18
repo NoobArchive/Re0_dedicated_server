@@ -42,6 +42,8 @@ AI Agent 请同时阅读 AGENTS.md
 
 ```
 Re0_dedicated_server/
+├─ data/
+│  └─ config/           # 游戏配置（技能/音乐/场景等，随仓库分发）
 ├─ server/
 │  ├─ protocol.py       # Gamma shell 帧 + 消息 ID + 读写帮助
 │  ├─ playerdb.py       # CPlayerDB 9668B 区块构造 + zlib 初始同步 + 全解锁

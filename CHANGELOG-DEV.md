@@ -27,6 +27,21 @@
 
 
 
+## 2026-12-18 —— **Field 配置改为 `<re0 根>/data/config`**（`e863b81`）
+
+- `field_server.py` 的 `_load_skill_table` / `_load_music_kinds` 原来写死
+  `Path(__file__).resolve().parents[4] / "_agent-sandbox" / "gx_dump" / "config" / ...`：
+  在部署布局（如 `/root/re0/server/field_server.py`）直接 `IndexError: 4`，
+  且依赖开发机资源目录。
+- 现在统一用 `RE0_ROOT = Path(__file__).resolve().parent.parent`、
+  `CONFIG_DIR = RE0_ROOT / "data" / "config"`：
+  - `data/config/skill/skilllevel.txt`（198 行）→ `SKILL_TABLE`
+  - `data/config/music.txt`（54 条）→ `MUSIC_KINDS`
+- `data/config/` 随仓库提交（0.7 MB，156 文件）；`res/sample/re0server.toml` 的
+  `gamedataDir = 'data'`、`sceneListPath = 'data/config/scene_list.xml'` 改成相对路径。
+- 验证：`py_compile`、`smoke_field7` ALL OK；在只有 `server/` + `data/` 的临时部署目录
+  import `server.field_server` 成功（SKILL_TABLE=198, MUSIC_KINDS=54）。
+
 ## 2026-10-11（14:00）— ★轨迹线同步首版（re0hook `#24 LineSync`）+ 真机验证 + 根因复盘（`363837b` / `cf19915`；客户端 `78d31bc`）
 
 - **IDA 推翻旧结论**（详见 `docs/__field-line-sync.md`）：`#1` manor 条目真实布局 =
