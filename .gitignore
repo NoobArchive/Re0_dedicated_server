@@ -1,7 +1,13 @@
 /saves/
-__pycache__/
 logs/
+/re0server.toml
+launch.*.bat
+
+# Global rubbish
+.venv/
+__pycache__/
 *.pyc
 *.pyo
 *.pyd
-/re0server.toml
+
+.DS_Store

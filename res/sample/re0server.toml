@@ -29,6 +29,7 @@ logSave = true
 logDir = ''
 
 serverHost = "0.0.0.0"
+gamedataDir = ''
 
 
 [version]
@@ -88,6 +89,7 @@ infPath = 'http://res.fsj.mqgamer.com/fenshuajiang/v.inf'
     # 
     serverListFormat = "fsj"
     # HACKHACK 261017 zhuWin: worldID 作用不明，可能是《爆彩童话》时期的选服功能？当前就这么填了 
+    # 不带 ID 值时也可以正常读取，所以（
     worldID = 9
     # 缺省 = ""
     # 指定为空时按 [world] 下 serverHost
@@ -104,6 +106,11 @@ infPath = 'http://res.fsj.mqgamer.com/fenshuajiang/v.inf'
         URL = 'http://10.0.2.2:18080/fsj_serverlist.txt'
         [version.manual.UpdateInfo]
         URL = 'http://mizukoud.icu/fenshuajiang/updateinfo.txt'
+
+    [version.snakeaccount]
+    # 已确认 粉刷匠 1.1.6.6 改用 World 管理账户
+    # 贪吃蛇乐园居然会依赖 Version 管理账户，什么鬼
+    
 
 [world]
 # 日志输出等级 缺省 = "INFO"
@@ -134,6 +141,14 @@ logFile = ''
 # STUB 261017 zhuWin: 我们所有的 serverHost 为什么需要单独配置呢，与 publicHost 有什么要求上的区别？
 serverHost = "0.0.0.0"
 serverPort = 15062
+    [world.debug]
+    # World GM 命令，通过客户端 debug_input 输入/w <命令>发送，需要验证 GM 用户 
+    # GMMode 缺省 = 0
+    # 0 = 跳过 GMUsers 白名单验证，全服所有玩家无 GM 权限
+    # 1 = GMUsers 白名单验证
+    # 2 = 跳过 GMUsers 白名单验证，全服所有玩家持有 GM 权限
+    GMMode = 2
+    GMUsers = []
     [world.notice]
     enableDeclaration = true
     enablePeriodicNotice = true
@@ -142,15 +157,19 @@ serverPort = 15062
     # 单位： ms
     periodicNoticeFreq = 120000
     periodicNotices = [
-    "近期游戏内有不法分子发布虚假广告，请各位玩家#R不要轻易详细虚假信息，谨防受骗！如果您看到此类信息请及时加入#R官方群：374085039向我们进行举报。感谢大家的支持~",
+    "近期游戏内有不法分子发布虚假广告，请各位玩家#R不要轻易详细虚假信息，谨防受骗！#n如果您看到此类信息请及时加入#R官方群：374085039#n向我们进行举报。感谢大家的支持~",
     "关注\"粉刷匠大作战\"官方微信公众号，领取音符、钻石、皮肤碎片等福利~!",
     "ReZERO 服务器正在内测，问题反馈请前往 https://github.com/NoobArchive/Re0_dedicated_server/issues 或前往\"粉刷匠大作战 | 安装包存档\" QQ群 138251736。感谢大家的支持~"
     ]
+
+    [world.rank]
+    enableRankServer = true
 
     [world.social]
     enableAvatarUpload = true
 
     [world.share]
+    enableShare = true
     shareConfigFile = 'saves/verroot/channel_share.lua'
 
     [world.shop]
