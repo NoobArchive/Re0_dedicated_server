@@ -29,7 +29,8 @@ logSave = true
 logDir = ''
 
 serverHost = "0.0.0.0"
-gamedataDir = ''
+# 游戏资源，服务端需要使用其中的配置文件来加载技能配置和音乐属性
+gamedataDir = 'data'
 
 
 [version]
@@ -224,7 +225,7 @@ logFile = ''
 serverHost = "0.0.0.0"
 serverPort = 15062
 
-sceneListPath = 'D:\粉刷匠大作战\2608新的逆向计划！\V3-1.3.3\ResDump\config\scene_list.xml'
+sceneListPath = 'data/config/scene_list.xml'
 
 # nRoomType 房间类型 0单机 1服务器单人 2服务器团队  3指引	7私人限时	8私人团战	9限时赛事	10团战赛事	13限时现金赛
 # 两大类型，limited 和 team，limited 默认走 1服务器单人，team默认走 2服务器团队

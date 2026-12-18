@@ -57,6 +57,11 @@ CLIENT_AUTHORITATIVE = True
 
 log = logging.getLogger("field")
 
+# 游戏配置目录：<re0 根>/data/config（随仓库分发；不再依赖开发机的
+# _agent-sandbox/gx_dump 或 ResDump 目录）
+RE0_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = RE0_ROOT / "data" / "config"
+
 # 团队房：场景 1920×1920 像素，网格 = 1920/16 = 120×120（见 g_GetSceneNodeTotal）
 MANOR_W = 120
 MANOR_H = 120
@@ -1224,9 +1229,8 @@ C2F_USE_SKILL = 10          # CPlayerClient::UseSkill：技能使用
 # 14掉落数 15音乐类型条件加分 16击杀次数条件加分 17连击条件加分 18团灭条件加分 20冷却缩减
 # 每行 magic = (id, time_ms, p1..p4)；p 语义随 id（4 = 万分比；8 = px；14 = 个数；20 = 万分比/毫秒）
 def _load_skill_table():
-    """从 gx_dump 的 config/skill/skilllevel.txt 读 (skillID, level) -> {"cd":ms, "magics":[...]}。"""
-    p = (Path(__file__).resolve().parents[4]
-         / "_agent-sandbox" / "gx_dump" / "config" / "skill" / "skilllevel.txt")
+    """从 data/config/skill/skilllevel.txt 读 (skillID, level) -> {"cd":ms, "magics":[...]}。"""
+    p = CONFIG_DIR / "skill" / "skilllevel.txt"
     tbl = {}
     try:
         raw = p.read_bytes()
@@ -1271,8 +1275,7 @@ _MUSIC_TYPE_OVERRIDE = int(os.environ.get("RE0_MUSIC_TYPE") or 0)
 
 def _load_music_kinds():
     """music.txt 的 `kind` 列（如 "0;3"）→ {musicID: {kind,...}}。"""
-    p = (Path(__file__).resolve().parents[4]
-         / "_agent-sandbox" / "gx_dump" / "config" / "music.txt")
+    p = CONFIG_DIR / "music.txt"
     tbl = {}
     try:
         raw = p.read_bytes()

@@ -1,0 +1,12 @@
+nID	sString	nChatFilter	nRoleFilter	nNameFilter	nMailFilter
+1	_这是一段敏感词示例文本	1	1	1	1
+2	_四种屏蔽方式	0	0	0	0
+3	_很ultra吧	0	1	0	1
+4	_很遗憾，上面只是示例文本，我不能向您提供完整列表	1	0	1	0
+5	前面这个下划线并不是硬性要求啊喂	0	0	0	0
+6	我不被和谐	0	0	0	0
+7	我被nChatFilter和谐	1	0	0	0
+8	我被nRoleFilter和谐	0	1	0	0
+9	如果你不想让玩家起这个名字就这么填	0	2	2	0
+10	但是为什么是2呢	0	2	2	0
+11	草	2	1	2	2
